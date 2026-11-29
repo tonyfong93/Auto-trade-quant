@@ -1,0 +1,55 @@
+//@version=5
+indicator("Fib Swing Signal", overlay=true)
+
+pivLen    = input.int(5, "Pivot length", minval=1)
+minSwing  = input.float(3.0, "Min swing %", minval=0.1) / 100
+entryFib  = input.float(0.618, "Entry retracement")
+tp1Ext    = input.float(0.272, "Take-profit extension")
+secret    = input.string("change-me", "Webhook secret")
+symbolStr = input.string("HK.00100", "Broker symbol")
+
+var float swingHigh = na
+var float swingLow  = na
+var int   highBar   = na
+var int   lowBar    = na
+var bool  inPos     = false
+var float tp        = na
+var float sl        = na
+
+ph = ta.pivothigh(high, pivLen, pivLen)
+pl = ta.pivotlow(low, pivLen, pivLen)
+if not na(ph)
+    swingHigh := ph
+    highBar := bar_index - pivLen
+if not na(pl)
+    swingLow := pl
+    lowBar := bar_index - pivLen
+
+// Valid up-swing: low came before high and range exceeds the threshold
+validUp = not na(swingHigh) and not na(swingLow) and lowBar < highBar and (swingHigh - swingLow) / swingLow >= minSwing
+rng     = swingHigh - swingLow
+entryLv = swingHigh - rng * entryFib
+
+buy = validUp and not inPos and ta.crossover(close, entryLv)
+if buy
+    inPos := true
+    tp := swingHigh + rng * tp1Ext
+    sl := swingLow
+
+sell = inPos and (close >= tp or close <= sl)
+if sell
+    inPos := false
+
+plot(validUp ? entryLv : na, "Entry", color.orange, style=plot.style_linebr)
+plot(validUp ? swingHigh + rng * tp1Ext : na, "TP", color.green, style=plot.style_linebr)
+plot(validUp ? swingLow : na, "SL", color.red, style=plot.style_linebr)
+plotshape(buy, "Buy", shape.triangleup, location.belowbar, color.green, size=size.small)
+plotshape(sell, "Sell", shape.triangledown, location.abovebar, color.red, size=size.small)
+
+msg(side) =>
+    '{"secret":"' + secret + '","symbol":"' + symbolStr + '","side":"' + side + '","price":' + str.tostring(close) + ',"tp":' + str.tostring(tp) + ',"sl":' + str.tostring(sl) + ',"bar_time":' + str.tostring(time) + '}'
+
+if buy and barstate.isconfirmed
+    alert(msg("buy"), alert.freq_once_per_bar_close)
+if sell and barstate.isconfirmed
+    alert(msg("sell"), alert.freq_once_per_bar_close)
