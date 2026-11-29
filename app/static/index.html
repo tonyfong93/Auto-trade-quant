@@ -1,0 +1,140 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Auto-trade-quant</title>
+<style>
+  :root { --bg:#0f1419; --card:#18202a; --line:#2a3542; --text:#e6edf3; --mute:#8b98a5; --green:#26a69a; --red:#ef5350; --amber:#f5a623; }
+  * { box-sizing: border-box; }
+  body { margin:0; font:14px/1.4 system-ui,sans-serif; background:var(--bg); color:var(--text); }
+  header { display:flex; justify-content:space-between; align-items:center; padding:14px 20px; border-bottom:1px solid var(--line); }
+  h1 { font-size:18px; margin:0; }
+  main { padding:20px; display:grid; gap:16px; grid-template-columns:repeat(auto-fit,minmax(300px,1fr)); }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:16px; }
+  .card.wide { grid-column:1/-1; }
+  h2 { font-size:12px; margin:0 0 10px; color:var(--mute); text-transform:uppercase; letter-spacing:.06em; }
+  .row { display:flex; justify-content:space-between; padding:4px 0; }
+  .mute { color:var(--mute); }
+  .pill { padding:2px 8px; border-radius:99px; font-size:12px; font-weight:600; }
+  .ok { background:#26a69a33; color:var(--green); } .bad { background:#ef535033; color:var(--red); } .warn { background:#f5a62333; color:var(--amber); }
+  table { width:100%; border-collapse:collapse; }
+  th,td { text-align:left; padding:8px 6px; border-bottom:1px solid var(--line); white-space:nowrap; }
+  th { color:var(--mute); font-weight:500; }
+  .buy { color:var(--green); font-weight:600; } .sell { color:var(--red); font-weight:600; }
+  .scroll { overflow-x:auto; }
+  button { background:var(--red); color:#fff; border:0; border-radius:6px; padding:8px 14px; font-weight:600; cursor:pointer; }
+  button.resume { background:var(--green); }
+  #login { position:fixed; inset:0; background:var(--bg); display:flex; align-items:center; justify-content:center; }
+  #login form { background:var(--card); padding:24px; border-radius:10px; border:1px solid var(--line); display:grid; gap:10px; width:300px; }
+  input { padding:8px; border-radius:6px; border:1px solid var(--line); background:var(--bg); color:var(--text); }
+  #login button { background:var(--green); }
+  #err { color:var(--red); min-height:18px; }
+</style>
+</head>
+<body>
+<div id="login">
+  <form id="loginForm">
+    <strong>Enter your WEBHOOK_SECRET</strong>
+    <input id="key" type="password" placeholder="Secret" autocomplete="current-password" required>
+    <div id="err"></div>
+    <button>Sign in</button>
+  </form>
+</div>
+
+<header>
+  <h1>Auto-trade-quant</h1>
+  <div><span id="mode" class="pill warn">…</span> <button id="haltBtn">Halt trading</button></div>
+</header>
+
+<main>
+  <section class="card">
+    <h2>Futu OpenD</h2>
+    <div id="opend"></div>
+  </section>
+  <section class="card">
+    <h2>Trading</h2>
+    <div id="trading"></div>
+  </section>
+  <section class="card wide">
+    <h2>Signals</h2>
+    <div class="scroll">
+      <table>
+        <thead><tr><th>Time (UTC)</th><th>Symbol</th><th>Side</th><th>Price</th><th>TP</th><th>SL</th><th>Qty</th><th>Status</th><th>Detail</th></tr></thead>
+        <tbody id="events"></tbody>
+      </table>
+    </div>
+  </section>
+</main>
+
+<script>
+const $ = id => document.getElementById(id);
+let key = sessionStorage.getItem("key") || "";
+let halted = false;
+
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const pill = (ok, yes, no) => `<span class="pill ${ok ? "ok" : "bad"}">${ok ? yes : no}</span>`;
+const row = (k, v) => `<div class="row"><span class="mute">${k}</span><span>${v}</span></div>`;
+const fmt = v => v == null ? "–" : v;
+
+async function api(path, opts = {}) {
+  const r = await fetch(path, { ...opts, headers: { "X-API-Key": key, "Content-Type": "application/json" } });
+  if (r.status === 401) { showLogin("Invalid secret"); throw new Error("auth"); }
+  return r.json();
+}
+
+function showLogin(msg = "") { $("login").style.display = "flex"; $("err").textContent = msg; }
+
+async function refresh() {
+  const [s, o] = await Promise.all([api("/api/state"), api("/api/opend")]);
+  $("login").style.display = "none";
+  halted = s.halted;
+
+  $("mode").className = "pill " + (o.mode === "REAL" ? "bad" : "warn");
+  $("mode").textContent = o.mode;
+  $("haltBtn").textContent = halted ? "Resume trading" : "Halt trading";
+  $("haltBtn").className = halted ? "resume" : "";
+
+  $("opend").innerHTML =
+    row("Connection", pill(o.connected, "Connected", "Not connected")) +
+    (o.connected
+      ? row("Quote login", pill(o.quote_login, "Yes", "No")) +
+        row("Trade login", pill(o.trade_login, "Yes", "No")) +
+        row("HK market", esc(o.hk_market)) +
+        row("OpenD version", esc(o.version)) +
+        (o.subscriptions ? row("Subscriptions used", `${esc(o.subscriptions.used)} (remaining ${esc(o.subscriptions.remaining)})`) : "")
+      : row("Detail", esc(o.detail || "")));
+
+  $("trading").innerHTML =
+    row("Status", pill(!halted, "Active", "Halted")) +
+    row("Dry run", s.config.dry_run ? '<span class="pill warn">ON</span>' : "OFF") +
+    row("Symbols", esc(s.config.symbols.join(", "))) +
+    row("Max per trade", "HKD " + esc(s.config.max_notional_hkd)) +
+    row("Open positions", esc(s.positions.join(", ") || "none"));
+
+  $("events").innerHTML = s.events.length ? s.events.map(e => {
+    const cls = { filled:"ok", "dry-run":"warn", accepted:"warn", rejected:"bad", failed:"bad" }[e.status] || "";
+    return `<tr><td>${esc(e.time.replace("T", " ").slice(0, 19))}</td><td>${esc(e.symbol)}</td>
+      <td class="${e.side}">${esc(e.side.toUpperCase())}</td><td>${esc(e.price)}</td><td>${fmt(e.tp)}</td><td>${fmt(e.sl)}</td>
+      <td>${fmt(e.qty)}</td><td><span class="pill ${cls}">${esc(e.status)}</span></td><td class="mute">${esc(e.detail)}</td></tr>`;
+  }).join("") : '<tr><td colspan="9" class="mute">No signals yet</td></tr>';
+}
+
+$("loginForm").addEventListener("submit", async ev => {
+  ev.preventDefault();
+  key = $("key").value;
+  sessionStorage.setItem("key", key);
+  try { await refresh(); } catch (e) {}
+});
+
+$("haltBtn").addEventListener("click", async () => {
+  if (!halted && !confirm("Halt all trading?")) return;
+  await api("/api/halt", { method: "POST", body: JSON.stringify({ halted: !halted }) });
+  refresh();
+});
+
+if (key) refresh().catch(() => {}); else showLogin();
+setInterval(() => { if (key) refresh().catch(() => {}); }, 3000);
+</script>
+</body>
+</html>
