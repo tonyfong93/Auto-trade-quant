@@ -11,6 +11,9 @@ class FakeBroker:
     def lot_size(self, symbol):
         return 100
 
+    def status(self):
+        return {"mode": "SIMULATE", "connected": True}
+
     def place(self, symbol, side, price, qty):
         self.orders.append((symbol, side, price, qty))
         return "1"
@@ -46,3 +49,25 @@ def test_duplicate_and_sell_without_position():
     assert c.post("/webhook", json=sig(side="sell")).status_code == 409
     assert c.post("/webhook", json=sig()).status_code == 200
     assert c.post("/webhook", json=sig()).status_code == 409
+
+
+def test_dashboard_api_requires_key_and_lists_events():
+    c, _ = make()
+    assert c.get("/api/state").status_code == 401
+    c.post("/webhook", json=sig())
+    c.post("/webhook", json=sig())  # duplicate -> rejected
+    h = {"X-API-Key": "s3cret"}
+    s = c.get("/api/state", headers=h).json()
+    assert [e["status"] for e in s["events"]] == ["rejected", "filled"]
+    assert s["positions"] == ["HK.00100"]
+    assert c.get("/api/opend", headers=h).json()["connected"] is True
+
+
+def test_halt_blocks_trading_and_resumes():
+    c, _ = make()
+    h = {"X-API-Key": "s3cret"}
+    assert c.post("/api/halt", json={"halted": True}, headers=h).json() == {"halted": True}
+    assert c.post("/webhook", json=sig()).status_code == 409
+    c.post("/api/halt", json={"halted": False}, headers=h)
+    assert c.post("/webhook", json=sig(bar_time=2)).status_code == 200
+    assert c.get("/").status_code == 200

@@ -12,6 +12,11 @@ uvicorn app.webhook:app --port 8000
 Defaults are safe: `DRY_RUN=true` only logs orders. To use Futu paper trading, run OpenD, set
 `DRY_RUN=false`, `FUTU_ENV=SIMULATE`. Switch to `REAL` only after paper testing.
 
+## Dashboard
+Open `http://localhost:8000/` and sign in with `WEBHOOK_SECRET`. It shows live signals (accepted, rejected,
+filled, failed), open positions, config, OpenD status (login, HK market, subscription quota) and a
+halt/resume button. It refreshes every 3 seconds. Signals are kept in memory (last 200) and reset on restart.
+
 ## Futu OpenD
 1. Download OpenD from Futu (OpenAPI page), log in with your Futu ID, and complete the OpenAPI agreement in the app.
 2. Keep the default listen address `127.0.0.1:11111` (do not expose it publicly).
