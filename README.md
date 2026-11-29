@@ -12,6 +12,13 @@ uvicorn app.webhook:app --port 8000
 Defaults are safe: `DRY_RUN=true` only logs orders. To use Futu paper trading, run OpenD, set
 `DRY_RUN=false`, `FUTU_ENV=SIMULATE`. Switch to `REAL` only after paper testing.
 
+## Futu OpenD
+1. Download OpenD from Futu (OpenAPI page), log in with your Futu ID, and complete the OpenAPI agreement in the app.
+2. Keep the default listen address `127.0.0.1:11111` (do not expose it publicly).
+3. Verify: `python scripts/check_futu.py HK.00100` prints the quote, lot size and your accounts
+   (SIMULATE accounts are listed separately from real ones).
+4. Then set `DRY_RUN=false` and `FUTU_ENV=SIMULATE` in `.env`.
+
 ## TradingView
 1. Add `pine/fib_swing.pine` to a chart of HKEX:100 (15m or 1h), set the same secret in the inputs.
 2. Create an alert: condition = the indicator, "Any alert() function call", webhook URL = `https://<public-host>/webhook`.
