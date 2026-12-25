@@ -1,14 +1,52 @@
 # Auto-trade-quant
 
-TradingView signal script plus a dry-run webhook receiver. The receiver only
-validates and logs alerts. It does not place orders.
+A swing-signal screener dashboard for US stocks, plus a TradingView signal
+script and a dry-run webhook receiver. Nothing here places orders.
 
 ## Contents
 
 - `pine/range_break_fib.pine`: indicator that alerts when price closes outside a
   prior range of at least 3% and projects 1.272 / 1.618 Fibonacci targets.
 - `receiver.py`: HTTP receiver for those alerts (Python 3.9+, standard library only).
-- `tests/`: receiver tests.
+- `dashboard.py` and `screener/`: web dashboard that screens a watchlist.
+- `tests/`: tests for the receiver and the screener calculations.
+
+## Screener dashboard
+
+```sh
+python3 -m venv .venv
+.venv/bin/pip install -r requirements.txt
+.venv/bin/streamlit run dashboard.py
+```
+
+Open http://localhost:8501. Enter tickers in the sidebar and press **Scan**.
+The **Yahoo Finance** source is delayed, unofficial data fetched with
+`yfinance`; **Demo (synthetic)** generates fake data for trying the dashboard
+offline.
+
+Swings are found with a zigzag: a turn counts once price reverses by the
+**Swing size**. Each stock gets a score out of four rules:
+
+| Rule | Check | Passes when |
+| ---- | ----- | ----------- |
+| 1 | Break-through attempts | 3-5 swing highs turned back within the tolerance of resistance (the highest swing high in the lookback) |
+| 3 | Wall attempts | 3-5 swing highs turned back at the call wall (the strike with the most call gamma) |
+| 4 | Delta | Net delta exposure is positive and the delta ratio (net / gross, from -1 to 1) is at least the minimum |
+| 7 | Washes | 3-4 swing lows in the lower half of the lookback range |
+
+Shown but not scored:
+
+- **Fib 1.618 / 2.618** (rule 2): extensions of the base, measured from the
+  lookback low to resistance.
+- **Squeeze risk** (rule 5): price is within the warning distance of the
+  gamma-zero level, or net gamma is negative. **Gamma zero** is the price where
+  net gamma exposure changes sign, with open interest and volatility held fixed.
+- **Delta and gamma exposure by strike** (rule 6): charts under **Stock detail**.
+
+Exposure is computed from open interest with Black-Scholes greeks, counting
+calls as positive and puts as negative. It does not know who is long or short
+each contract, so treat it as an estimate. All thresholds are sidebar settings.
+The 3-4 wave entry is left to your reading of the swing chart.
 
 ## Run the receiver
 
