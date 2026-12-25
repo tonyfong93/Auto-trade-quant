@@ -1,0 +1,38 @@
+//@version=6
+indicator("3% Range Break + Fib Targets (signal only)", overlay = true)
+
+lookback  = input.int(20, "Range lookback bars", minval = 2)
+threshold = input.float(3.0, "Minimum range (%)", minval = 0.1, step = 0.1)
+secret    = input.string("", "Webhook secret (must match WEBHOOK_SECRET)")
+
+rangeHigh = ta.highest(high[1], lookback)
+rangeLow  = ta.lowest(low[1], lookback)
+rangeSize = rangeHigh - rangeLow
+rangePct  = rangeLow > 0 ? 100 * rangeSize / rangeLow : na
+
+rangeIsLarge = rangePct >= threshold
+buySignal  = rangeIsLarge and ta.crossover(close, rangeHigh)
+sellSignal = rangeIsLarge and ta.crossunder(close, rangeLow)
+
+// Fib extensions projected from the prior range.
+buyTarget127  = rangeLow + rangeSize * 1.272
+buyTarget161  = rangeLow + rangeSize * 1.618
+sellTarget127 = rangeHigh - rangeSize * 1.272
+sellTarget161 = rangeHigh - rangeSize * 1.618
+
+plot(rangeHigh, "Prior range high", color = color.new(color.green, 55))
+plot(rangeLow, "Prior range low", color = color.new(color.red, 55))
+
+plotshape(buySignal, title = "Buy signal", style = shape.labelup,
+     location = location.belowbar, color = color.green, text = "BUY")
+plotshape(sellSignal, title = "Sell signal", style = shape.labeldown,
+     location = location.abovebar, color = color.red, text = "SELL")
+
+payload(string side, float target127, float target161) =>
+    '{"secret":"' + secret + '","ticker":"' + syminfo.tickerid + '","side":"' + side + '","bar_time":"' + str.tostring(time) + '","fib_1272":"' + str.tostring(target127, format.mintick) + '","fib_1618":"' + str.tostring(target161, format.mintick) + '"}'
+
+if barstate.isconfirmed and buySignal
+    alert(payload("buy", buyTarget127, buyTarget161), alert.freq_once_per_bar_close)
+
+if barstate.isconfirmed and sellSignal
+    alert(payload("sell", sellTarget127, sellTarget161), alert.freq_once_per_bar_close)
