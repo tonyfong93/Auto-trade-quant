@@ -23,6 +23,17 @@ Open http://localhost:8501. Enter tickers in the sidebar and press **Scan**.
 Data sources:
 
 - **Yahoo Finance**: delayed, unofficial data fetched with `yfinance`.
+- **Massive** (formerly Polygon.io): needs an API key, and a paid options plan
+  for the chain data. Set it before starting the dashboard, and never commit it:
+
+  ```sh
+  export MASSIVE_API_KEY="your-key"
+  ```
+
+  Daily prices are requested from Massive first. If the plan does not cover
+  stock prices, or its rate limit is hit, prices come from Yahoo Finance
+  instead. Set `MASSIVE_BASE_URL` only if the API address changes from
+  `https://api.massive.com`.
 - **Tradier**: needs an API token from a Tradier account. Set it before
   starting the dashboard, and never commit it:
 
@@ -31,8 +42,8 @@ Data sources:
   export TRADIER_SANDBOX=1   # only if it is a sandbox (delayed data) token
   ```
 
-  On Streamlit Community Cloud, add the same two names under the app's
-  **Settings > Secrets** instead, for example `TRADIER_TOKEN = "your-token"`.
+  On Streamlit Community Cloud, add keys and tokens under the app's
+  **Settings > Secrets** instead, for example `MASSIVE_API_KEY = "your-key"`.
 - **Demo (synthetic)**: fake data for trying the dashboard offline.
 
 Swings are found with a zigzag: a turn counts once price reverses by the

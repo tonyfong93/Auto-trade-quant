@@ -11,7 +11,13 @@ from screener import options  # noqa: E402
 from datetime import date, timedelta  # noqa: E402
 from unittest import mock  # noqa: E402
 
-from screener.data import DemoProvider, TradierProvider, clean_chain  # noqa: E402
+from screener.data import (  # noqa: E402
+    DemoProvider,
+    MassiveProvider,
+    NotEntitledError,
+    TradierProvider,
+    clean_chain,
+)
 from screener.signals import Settings, evaluate  # noqa: E402
 from screener.swings import count_tests, zigzag  # noqa: E402
 
@@ -201,6 +207,100 @@ class TradierProviderTest(unittest.TestCase):
         with mock.patch.dict(os.environ, {"TRADIER_TOKEN": ""}):
             with self.assertRaisesRegex(ValueError, "TRADIER_TOKEN is not set"):
                 TradierProvider().prices("AAPL")
+
+
+class MassiveProviderTest(unittest.TestCase):
+    base = "https://api.massive.com"
+    near = (date.today() + timedelta(days=10)).isoformat()
+
+    def contract(self, strike, kind, oi, iv, expiry=None):
+        return {
+            "details": {"strike_price": strike, "contract_type": kind, "expiration_date": expiry or self.near},
+            "open_interest": oi,
+            "implied_volatility": iv,
+        }
+
+    def provider(self, responses, fallback=None):
+        self.calls = []
+
+        def fetch(url, params):
+            self.calls.append((url, params))
+            response = responses[url]
+            if isinstance(response, Exception):
+                raise response
+            return response
+
+        return MassiveProvider(fetch=fetch, fallback=fallback)
+
+    def prices_url(self, ticker):
+        today = date.today()
+        start = (today - timedelta(days=365)).isoformat()
+        return f"{self.base}/v2/aggs/ticker/{ticker}/range/1/day/{start}/{today.isoformat()}"
+
+    def test_prices_are_parsed(self):
+        bars_ = [
+            {"t": 1766361600000, "o": 10, "h": 12, "l": 9, "c": 11, "v": 400},
+            {"t": 1766448000000, "o": 11, "h": 13, "l": 10, "c": 12, "v": 500},
+        ]
+        prices = self.provider({self.prices_url("AAPL"): {"results": bars_}}).prices("AAPL")
+
+        self.assertEqual(prices["Close"].tolist(), [11, 12])
+        self.assertEqual(str(prices.index[0].date()), "2025-12-22")
+        self.assertEqual(self.calls[0][1]["adjusted"], "true")
+
+    def test_prices_fall_back_when_plan_does_not_cover_them(self):
+        fallback = mock.Mock()
+        fallback.prices.return_value = "yahoo prices"
+        provider = self.provider({self.prices_url("AAPL"): NotEntitledError("no")}, fallback)
+
+        self.assertEqual(provider.prices("AAPL"), "yahoo prices")
+        fallback.prices.assert_called_once_with("AAPL")
+
+    def test_prices_raise_when_empty(self):
+        with self.assertRaises(ValueError):
+            self.provider({self.prices_url("NOPE"): {"status": "OK"}}).prices("NOPE")
+
+    def test_chain_follows_pagination_and_reads_contracts(self):
+        first = f"{self.base}/v3/snapshot/options/AAPL"
+        second = f"{self.base}/v3/snapshot/options/AAPL?cursor=abc"
+        far = (date.today() + timedelta(days=300)).isoformat()
+        provider = self.provider(
+            {
+                first: {
+                    "results": [
+                        self.contract(100, "call", 50, 0.3),
+                        self.contract(95, "put", 20, 0.4),
+                        self.contract(105, "call", 30, 0.3, expiry=far),
+                    ],
+                    "next_url": second,
+                },
+                second: {"results": [self.contract(110, "call", 5, None), {"details": {}}]},
+            }
+        )
+        chain = provider.chain("AAPL", spot=100, max_days=45)
+
+        self.assertEqual([url for url, _ in self.calls], [first, second])
+        self.assertEqual(self.calls[0][1]["limit"], 250)
+        self.assertEqual(self.calls[0][1]["expiration_date.gte"], date.today().isoformat())
+        self.assertIsNone(self.calls[1][1])
+        self.assertEqual(chain["strike"].tolist(), [100, 95, 110])
+        self.assertEqual(chain["is_call"].tolist(), [True, False, True])
+        self.assertEqual(chain["iv"].tolist(), [0.3, 0.4, 0.35])
+        self.assertAlmostEqual(chain["t"].iloc[0], 11 / 365)
+
+    def test_chain_is_empty_without_contracts(self):
+        provider = self.provider({f"{self.base}/v3/snapshot/options/AAPL": {"results": []}})
+        self.assertTrue(provider.chain("AAPL", spot=100, max_days=45).empty)
+
+    def test_key_is_required_and_never_sent_to_another_host(self):
+        with mock.patch.dict(os.environ, {"MASSIVE_API_KEY": ""}):
+            with self.assertRaisesRegex(ValueError, "MASSIVE_API_KEY is not set"):
+                MassiveProvider().chain("AAPL", spot=100, max_days=45)
+        with mock.patch.dict(os.environ, {"MASSIVE_API_KEY": "k"}):
+            os.environ.pop("MASSIVE_BASE_URL", None)
+            for url in ("https://evil.example/v3/x", "https://api.massive.com.evil.example/x"):
+                with self.assertRaisesRegex(ValueError, "unexpected host"):
+                    MassiveProvider()._http_get(url, None)
 
 
 class EvaluateTest(unittest.TestCase):

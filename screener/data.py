@@ -161,6 +161,108 @@ class TradierProvider:
         return clean_chain(frames, spot)
 
 
+class NotEntitledError(ValueError):
+    """The API key's plan does not cover the request, or its rate limit was hit."""
+
+
+class MassiveProvider:
+    """Massive (formerly Polygon.io) market data. Needs MASSIVE_API_KEY.
+
+    Options data comes from the chain snapshot, which needs a paid options
+    plan. Daily prices are tried on Massive first and fall back to Yahoo
+    Finance when the plan does not cover stock prices or is rate limited.
+    """
+
+    name = "Massive"
+    max_pages = 40
+
+    def __init__(self, fetch=None, fallback=None):
+        self._fetch = fetch or self._http_get
+        self._fallback = fallback or YahooProvider()
+
+    @staticmethod
+    def _base_url():
+        return os.environ.get("MASSIVE_BASE_URL", "https://api.massive.com").rstrip("/")
+
+    def _http_get(self, url, params):
+        key = os.environ.get("MASSIVE_API_KEY", "").strip()
+        if not key:
+            raise ValueError("MASSIVE_API_KEY is not set")
+        # Pagination links come from the response, so never follow one elsewhere.
+        if not url.startswith(self._base_url() + "/"):
+            raise ValueError("refusing to send the API key to an unexpected host")
+        if params:
+            url += ("&" if "?" in url else "?") + urllib.parse.urlencode(params)
+        request = urllib.request.Request(
+            url, headers={"Authorization": f"Bearer {key}", "Accept": "application/json"}
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=15) as response:
+                return json.loads(response.read())
+        except urllib.error.HTTPError as error:
+            if error.code == 401:
+                raise ValueError("Massive rejected the API key") from None
+            if error.code == 403:
+                raise NotEntitledError("the Massive plan does not include this data") from None
+            if error.code == 429:
+                raise NotEntitledError("Massive rate limit reached") from None
+            raise ValueError(f"Massive returned HTTP {error.code}") from None
+
+    def prices(self, ticker):
+        today = date.today()
+        start = (today - timedelta(days=365)).isoformat()
+        symbol = urllib.parse.quote(ticker, safe="")
+        try:
+            payload = self._fetch(
+                f"{self._base_url()}/v2/aggs/ticker/{symbol}/range/1/day/{start}/{today.isoformat()}",
+                {"adjusted": "true", "sort": "asc", "limit": 5000},
+            )
+        except NotEntitledError:
+            return self._fallback.prices(ticker)
+        results = payload.get("results") or []
+        if not results:
+            raise ValueError("no price data")
+        frame = pd.DataFrame(results)
+        frame.index = pd.to_datetime(frame["t"], unit="ms")
+        frame = frame.rename(
+            columns={"o": "Open", "h": "High", "l": "Low", "c": "Close", "v": "Volume"}
+        )[["Open", "High", "Low", "Close", "Volume"]]
+        return frame.apply(pd.to_numeric, errors="coerce").dropna().sort_index()
+
+    def chain(self, ticker, spot, max_days):
+        today = date.today()
+        url = f"{self._base_url()}/v3/snapshot/options/{urllib.parse.quote(ticker, safe='')}"
+        params = {
+            "expiration_date.gte": today.isoformat(),
+            "expiration_date.lte": (today + timedelta(days=max_days)).isoformat(),
+            "limit": 250,
+        }
+        rows = []
+        for _ in range(self.max_pages):
+            payload = self._fetch(url, params)
+            for contract in payload.get("results") or []:
+                details = contract.get("details") or {}
+                expiry = details.get("expiration_date")
+                if not expiry or details.get("strike_price") is None:
+                    continue
+                days = (date.fromisoformat(expiry) - today).days
+                if days < 0 or days > max_days:
+                    continue
+                rows.append(
+                    {
+                        "strike": details["strike_price"],
+                        "t": (days + 1) / 365.0,
+                        "iv": contract.get("implied_volatility"),
+                        "oi": contract.get("open_interest"),
+                        "is_call": details.get("contract_type") == "call",
+                    }
+                )
+            url, params = payload.get("next_url"), None
+            if not url:
+                break
+        return clean_chain([pd.DataFrame(rows)] if rows else [], spot)
+
+
 class DemoProvider:
     """Synthetic data, repeatable per ticker. For trying the dashboard offline."""
 
@@ -217,4 +319,4 @@ class DemoProvider:
         return clean_chain(frames, spot)
 
 
-PROVIDERS = {provider.name: provider for provider in (YahooProvider(), TradierProvider(), DemoProvider())}
+PROVIDERS = {provider.name: provider for provider in (YahooProvider(), MassiveProvider(), TradierProvider(), DemoProvider())}
