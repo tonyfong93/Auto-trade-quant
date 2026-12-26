@@ -14,6 +14,7 @@ from screener.backtest import backtest_day, backtest_swing, summarize_trades
 from screener.data import PROVIDERS
 from screener.daytrade import DaySettings, evaluate_day, split_sessions
 from screener.signals import RULES, Settings, evaluate
+from screener.style import CSS
 from screener.tradingview import chart_html
 
 DEFAULT_TICKERS = "AAPL, MSFT, NVDA, AMD, TSLA, META, AMZN, GOOGL, PLTR, COIN"
@@ -33,16 +34,19 @@ LEVEL_COLORS = {
     "Yesterday close": "#8b949e",
 }
 
+PINNED = st.column_config.TextColumn(pinned=True)
+
 st.set_page_config(
     page_title="Trade signal dashboard", page_icon=":material/candlestick_chart:", layout="wide"
 )
-st.html("<style>[data-testid='stMainBlockContainer'] { padding-top: 3.5rem; }</style>")
+st.html(CSS)
 
 
-def metric_row(items):
-    """Bordered cards from (label, value) pairs."""
-    for column, (label, value) in zip(st.columns(len(items)), items):
-        column.metric(label, value, border=True)
+def metric_row(key, items):
+    """Bordered cards from (label, value) pairs; the CSS wraps them to fit."""
+    with st.container(key=f"cards_{key}"):
+        for label, value in items:
+            st.metric(label, value, border=True)
 
 
 def price_text(value):
@@ -111,7 +115,7 @@ def level_rules(levels):
         .mark_rule(strokeDash=[5, 4], strokeWidth=1.5)
         .encode(
             y=alt.Y("value:Q", title="Price"),
-            color=alt.Color("level:N", title=None, scale=colors, legend=alt.Legend(orient="top")),
+            color=alt.Color("level:N", title=None, scale=colors, legend=alt.Legend(orient="top", columns=2)),
             tooltip=["level", alt.Tooltip("value:Q", format=",.2f")],
         )
     )
@@ -129,7 +133,7 @@ def candles(data, time):
     )
     return [
         base.mark_rule().encode(y=alt.Y("Low:Q", title="Price", scale=scale), y2="High:Q"),
-        base.mark_bar(size=max(2, min(8, 600 // len(data)))).encode(
+        base.mark_bar(size=alt.expr(f"clamp(0.6 * width / {len(data)}, 1, 8)")).encode(
             y=alt.Y("Open:Q", title="Price", scale=scale), y2="Close:Q"
         ),
     ]
@@ -264,6 +268,7 @@ def day_section(source, tickers, settings):
     )
 
     metric_row(
+        "day_summary",
         [
             ("Stocks scanned", len(table)),
             ("Signals", int(table["Signal"].sum())),
@@ -272,11 +277,11 @@ def day_section(source, tickers, settings):
         ]
     )
 
-    st.subheader("Signals")
-    left, middle, right = st.columns(3)
-    only_signal = left.checkbox("Only stocks with a signal")
-    only_ready = middle.checkbox("Only stocks ready to break out")
-    all_columns = right.toggle("Show all columns")
+    st.subheader("Signals", divider="gray")
+    with st.container(horizontal=True, gap="medium"):
+        only_signal = st.checkbox("Only stocks with a signal")
+        only_ready = st.checkbox("Only stocks ready to break out")
+        all_columns = st.toggle("Show all columns")
     shown = table
     if only_signal:
         shown = shown[shown["Signal"]]
@@ -297,7 +302,7 @@ def day_section(source, tickers, settings):
             "Ticker", "Signal", "Breakout ready", "Direction", "Last", "Target 2.618",
             "To target (%)", "Gap (%)", "Range since open (%)", "Candles",
         ],
-        column_config={
+        column_config={"Ticker": PINNED} | {
             name: st.column_config.NumberColumn(format="%.2f")
             for name in (
                 "Target 2.618", "Last", "To target (%)", "Open", "Yesterday close", "Gap (%)",
@@ -308,7 +313,7 @@ def day_section(source, tickers, settings):
     if shown.empty:
         return
 
-    st.subheader("Stock detail")
+    st.subheader("Stock detail", divider="gray")
     left, right = st.columns([1, 3], vertical_alignment="bottom")
     selected = left.selectbox("Stock", shown["Ticker"].tolist())
     view = right.segmented_control(
@@ -316,6 +321,7 @@ def day_section(source, tickers, settings):
     )
     row = results[selected]
     metric_row(
+        "day_detail",
         [
             ("Last", price_text(row["last"])),
             ("Direction", (row["direction"] or "flat").capitalize()),
@@ -388,15 +394,12 @@ def backtest_section(source, tickers, setup, settings, days, cost_pct):
         return "n/a" if value is None else pattern.format(value)
 
     metric_row(
+        "backtest",
         [
             ("Closed trades", stats["trades"]),
             ("Win rate", show(stats["win_rate"], "{:.0f}%")),
             ("Average return", show(stats["average"], "{:+.2f}%")),
             ("Average R", show(stats["average_r"], "{:+.2f}")),
-        ]
-    )
-    metric_row(
-        [
             ("Sum of returns", show(stats["total"], "{:+.2f}%")),
             ("Profit factor", show(stats["profit_factor"], "{:.2f}")),
             ("Largest drawdown", show(stats["drawdown"], "{:.2f} pts")),
@@ -408,7 +411,7 @@ def backtest_section(source, tickers, setup, settings, days, cost_pct):
 
     closed = table[table["reason"] != "open"].sort_values("exit_time")
     if not closed.empty:
-        st.subheader("Cumulative return")
+        st.subheader("Cumulative return", divider="gray")
         curve = pd.DataFrame(
             {"time": closed["exit_time"], "total": closed["return_pct"].astype(float).cumsum()}
         )
@@ -430,13 +433,14 @@ def backtest_section(source, tickers, setup, settings, days, cost_pct):
         "reason": "Exit reason", "return_pct": "Return (%)", "r_multiple": "R",
     }
     shown = table.sort_values("entry_time", ascending=False).rename(columns=names)
-    st.subheader("Trades")
+    st.subheader("Trades", divider="gray")
     time_format = "YYYY-MM-DD HH:mm" if setup == "Day trade" else "YYYY-MM-DD"
     st.dataframe(
         shown.style.map(color_sign, subset=["Return (%)", "R"]),
         hide_index=True,
         width="stretch",
         column_config={
+            "Ticker": PINNED,
             **{
                 name: st.column_config.NumberColumn(format="%.2f")
                 for name in ("Entry", "Stop", "Target", "Exit", "Return (%)", "R")
@@ -449,7 +453,7 @@ def backtest_section(source, tickers, setup, settings, days, cost_pct):
     )
     st.download_button("Download trades (CSV)", shown.to_csv(index=False), "backtest.csv", "text/csv", icon=":material/download:")
     st.caption("Past results do not predict future ones. Returns use equal-sized trades, not compounded.")
-    st.subheader("TradingView chart")
+    st.subheader("TradingView chart", divider="gray")
     tradingview_chart(
         st.selectbox("Stock", sorted(table["ticker"].unique())), "1" if setup == "Day trade" else "D"
     )
@@ -576,6 +580,7 @@ table = pd.DataFrame(
 )
 
 metric_row(
+    "swing_summary",
     [
         ("Stocks scanned", len(table)),
         ("All rules passed", int((table["Score"] == len(RULES)).sum())),
@@ -584,12 +589,12 @@ metric_row(
     ]
 )
 
-st.subheader("Signals")
-left, middle, right, last = st.columns(4, vertical_alignment="center")
-min_score = left.slider("Minimum rules passed", 0, len(RULES), 0)
-only_breakout = middle.checkbox("Only stocks that broke out")
-hide_squeeze = right.checkbox("Hide gamma squeeze risk")
-all_columns = last.toggle("Show all columns")
+st.subheader("Signals", divider="gray")
+with st.container(horizontal=True, vertical_alignment="center", gap="medium"):
+    min_score = st.slider("Minimum rules passed", 0, len(RULES), 0, width=240)
+    only_breakout = st.checkbox("Only stocks that broke out")
+    hide_squeeze = st.checkbox("Hide gamma squeeze risk")
+    all_columns = st.toggle("Show all columns")
 
 shown = table[table["Score"] >= min_score]
 if only_breakout:
@@ -608,7 +613,8 @@ st.dataframe(
         "Call wall", "Delta ratio", "Gamma zero", "Squeeze risk",
     ],
     column_config={
-        "Score": st.column_config.ProgressColumn("Rules passed", min_value=0, max_value=len(RULES), format="%d"),
+        "Ticker": PINNED,
+        "Score": st.column_config.ProgressColumn("Rules passed", width=110, min_value=0, max_value=len(RULES), format="%d"),
         **{
             name: st.column_config.NumberColumn(format="%.2f")
             for name in (
@@ -622,7 +628,7 @@ st.dataframe(
 if shown.empty:
     st.stop()
 
-st.subheader("Stock detail")
+st.subheader("Stock detail", divider="gray")
 left, right = st.columns([1, 3], vertical_alignment="bottom")
 selected = left.selectbox("Stock", shown["Ticker"].tolist())
 view = right.segmented_control(
@@ -632,6 +638,7 @@ row = results[selected]
 prices, chain = loaded[selected]
 
 metric_row(
+    "swing_detail",
     [
         ("Close", price_text(row["close"])),
         ("Resistance", price_text(row["resistance"])),

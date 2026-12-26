@@ -50,7 +50,8 @@ The **Section** switch at the top of the sidebar chooses between the swing
 screener, the day-trade signals and the backtest.
 
 The rule settings are in the folded groups in the sidebar. Colors are set in
-`.streamlit/config.toml`.
+`.streamlit/config.toml`, card layout and animations in `screener/style.py`. The
+pages adapt to phones and tablets.
 
 **Stock detail** can switch to a TradingView chart (daily for swing, 1-minute for
 day trade). It loads from TradingView in your browser with TradingView's own
