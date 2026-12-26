@@ -46,6 +46,27 @@ Data sources:
   **Settings > Secrets** instead, for example `MASSIVE_API_KEY = "your-key"`.
 - **Demo (synthetic)**: fake data for trying the dashboard offline.
 
+The **Section** switch at the top of the sidebar chooses between the swing
+screener and the day-trade signals.
+
+### Day-trade signals
+
+Uses 2-minute candles from the regular session (09:30-16:00 New York time).
+"Yesterday" is the previous session and "today" is the latest one in the data.
+
+| Rule | Check | Result |
+| ---- | ----- | ------ |
+| 1 | Target | Open above yesterday's close: target is yesterday's low + 2.618 x yesterday's range. Open below: yesterday's high - 2.618 x the range. No signal if the open is already at or beyond the target |
+| 2 | Gap | No signal if the open is more than 1% from yesterday's close |
+| 3 | Breakout ready | At least 40 candles since the open, and today's high-to-low range is at most 1.5% of the open |
+
+**Signal** means rules 1 and 2 both allow a trade. **Breakout ready** is
+reported separately, and stocks with both are listed in a banner. The 1%, 40
+and 1.5% values are sidebar settings. Intraday data is cached for one minute;
+press **Scan** to refresh.
+
+### Swing screener
+
 Swings are found with a zigzag: a turn counts once price reverses by the
 **Swing size**. Each stock gets a score out of four rules:
 

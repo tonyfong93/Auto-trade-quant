@@ -11,6 +11,7 @@ import streamlit as st
 
 from screener import options
 from screener.data import PROVIDERS
+from screener.daytrade import DaySettings, evaluate_day, split_sessions
 from screener.signals import RULES, Settings, evaluate
 
 DEFAULT_TICKERS = "AAPL, MSFT, NVDA, AMD, TSLA, META, AMZN, GOOGL, PLTR, COIN"
@@ -113,22 +114,159 @@ def strike_chart(table, call_column, put_column, title, spot):
     return (bars + spot_line).properties(height=300)
 
 
+@st.cache_data(ttl=60, show_spinner=False)
+def load_intraday(source, ticker):
+    return PROVIDERS[source].intraday(ticker)
+
+
+def intraday_chart(today, row):
+    data = today.reset_index()
+    data.columns = ["time"] + list(data.columns[1:])
+    line = (
+        alt.Chart(data)
+        .mark_line(color="#4c78a8")
+        .encode(
+            x=alt.X("time:T", title=None),
+            y=alt.Y("Close:Q", title="Price", scale=alt.Scale(zero=False)),
+            tooltip=["time:T", "Close:Q"],
+        )
+    )
+    rules = level_rules(
+        {
+            "Yesterday high": row["prev_high"],
+            "Yesterday low": row["prev_low"],
+            "Yesterday close": row["prev_close"],
+        },
+        "y",
+    )
+    return alt.layer(line, rules).resolve_scale(color="independent").properties(height=380)
+
+
+def day_section(source, tickers, settings):
+    st.title("Day-trade signals")
+    st.caption(
+        f"Source: {source}. 2-minute candles, regular session only. "
+        "Signals are rule checks on delayed data, not trade recommendations."
+    )
+
+    results, sessions, problems = {}, {}, []
+    progress = st.progress(0.0, text="Loading data")
+    for position, ticker in enumerate(tickers, start=1):
+        try:
+            previous, today = split_sessions(load_intraday(source, ticker))
+            results[ticker] = evaluate_day(previous, today, settings)
+            sessions[ticker] = today
+        except Exception as error:
+            problems.append(f"{ticker}: {error}")
+        progress.progress(position / len(tickers), text=f"Loaded {ticker}")
+    progress.empty()
+
+    if problems:
+        with st.expander(f"{len(problems)} data problem(s)"):
+            st.write("\n".join(f"- {problem}" for problem in problems))
+    if not results:
+        st.error("No ticker could be loaded.")
+        return
+
+    session_day = max(today.index[-1] for today in sessions.values())
+    st.caption(f"Latest candle: {session_day:%Y-%m-%d %H:%M} New York time.")
+
+    table = pd.DataFrame(
+        [
+            {
+                "Ticker": ticker,
+                "Signal": row["signal"],
+                "Direction": row["direction"] or "flat",
+                "Target 2.618": row["target"],
+                "Last": row["last"],
+                "To target (%)": row["to_target_pct"],
+                "Open": row["open"],
+                "Yesterday close": row["prev_close"],
+                "Gap (%)": row["gap_pct"],
+                "Yesterday high": row["prev_high"],
+                "Yesterday low": row["prev_low"],
+                "Target hit at open": row["reached_at_open"],
+                "Candles": row["candles"],
+                "Range since open (%)": row["band_pct"],
+                "Breakout ready": row["breakout_ready"],
+            }
+            for ticker, row in results.items()
+        ]
+    )
+
+    left, right = st.columns(2)
+    only_signal = left.checkbox("Only stocks with a signal")
+    only_ready = right.checkbox("Only stocks ready to break out")
+    shown = table
+    if only_signal:
+        shown = shown[shown["Signal"]]
+    if only_ready:
+        shown = shown[shown["Breakout ready"]]
+    shown = shown.sort_values(["Breakout ready", "Signal", "Ticker"], ascending=[False, False, True])
+
+    ready = shown[shown["Breakout ready"] & shown["Signal"]]["Ticker"].tolist()
+    if ready:
+        st.warning("Ready for breakout: " + ", ".join(ready))
+
+    st.subheader(f"{len(shown)} of {len(table)} stocks match")
+    st.dataframe(
+        shown,
+        hide_index=True,
+        width="stretch",
+        column_config={
+            name: st.column_config.NumberColumn(format="%.2f")
+            for name in (
+                "Target 2.618", "Last", "To target (%)", "Open", "Yesterday close", "Gap (%)",
+                "Yesterday high", "Yesterday low", "Range since open (%)",
+            )
+        },
+    )
+    if shown.empty:
+        return
+
+    st.divider()
+    selected = st.selectbox("Stock detail", shown["Ticker"].tolist())
+    row = results[selected]
+    first, second, third, fourth = st.columns(4)
+    first.metric("Direction", row["direction"] or "flat")
+    second.metric("Target 2.618", "n/a" if row["target"] is None else f"{row['target']:.2f}")
+    third.metric("Gap from yesterday's close", f"{row['gap_pct']:+.2f}%")
+    fourth.metric("Range since open", f"{row['band_pct']:.2f}%", f"{row['candles']} candles", delta_color="off")
+    st.altair_chart(intraday_chart(sessions[selected], row), width="stretch")
+
+
 with st.sidebar:
     st.header("Scan")
+    mode = st.radio("Section", ["Swing trade", "Day trade"])
     with st.form("scan"):
-        source = st.selectbox("Data source", list(PROVIDERS))
-        ticker_text = st.text_area("Tickers", DEFAULT_TICKERS, height=100)
-        max_days = st.slider("Option expiries within (days)", 7, 120, 45)
-        st.subheader("Chart rules")
-        lookback = st.slider("Lookback (trading days)", 40, 250, 120)
-        reversal_pct = st.slider("Swing size (%)", 2.0, 15.0, 5.0, 0.5)
-        tolerance_pct = st.slider("Level tolerance (%)", 0.5, 5.0, 2.0, 0.5)
-        tests = st.slider("Break-through attempts", 1, 8, (3, 5))
-        washes = st.slider("Bottom washes", 1, 8, (3, 4))
-        st.subheader("Options rules")
-        dex_ratio_min = st.slider("Minimum delta ratio", 0.0, 1.0, 0.3, 0.05)
-        flip_warn_pct = st.slider("Gamma-zero warning distance (%)", 0.5, 10.0, 3.0, 0.5)
+        source = st.selectbox("Data source", list(PROVIDERS), key="source")
+        ticker_text = st.text_area("Tickers", DEFAULT_TICKERS, height=100, key="tickers")
+        if mode == "Swing trade":
+            max_days = st.slider("Option expiries within (days)", 7, 120, 45)
+            st.subheader("Chart rules")
+            lookback = st.slider("Lookback (trading days)", 40, 250, 120)
+            reversal_pct = st.slider("Swing size (%)", 2.0, 15.0, 5.0, 0.5)
+            tolerance_pct = st.slider("Level tolerance (%)", 0.5, 5.0, 2.0, 0.5)
+            tests = st.slider("Break-through attempts", 1, 8, (3, 5))
+            washes = st.slider("Bottom washes", 1, 8, (3, 4))
+            st.subheader("Options rules")
+            dex_ratio_min = st.slider("Minimum delta ratio", 0.0, 1.0, 0.3, 0.05)
+            flip_warn_pct = st.slider("Gamma-zero warning distance (%)", 0.5, 10.0, 3.0, 0.5)
+        else:
+            st.subheader("Day-trade rules")
+            max_gap_pct = st.slider("Maximum open gap from yesterday's close (%)", 0.1, 5.0, 1.0, 0.1)
+            min_candles = st.slider("Candles before breakout alert (2-minute)", 10, 120, 40)
+            max_band_pct = st.slider("Maximum range since the open (%)", 0.2, 5.0, 1.5, 0.1)
         st.form_submit_button("Scan", type="primary")
+
+tickers = parse_tickers(ticker_text)
+if not tickers:
+    st.info("Enter at least one ticker in the sidebar.")
+    st.stop()
+
+if mode == "Day trade":
+    day_section(source, tickers, DaySettings(max_gap_pct, min_candles, max_band_pct))
+    st.stop()
 
 settings = Settings(
     lookback=lookback,
@@ -146,11 +284,6 @@ st.title("Swing signal screener")
 st.caption(
     f"Source: {source}. Signals are rule checks on delayed data, not trade recommendations."
 )
-
-tickers = parse_tickers(ticker_text)
-if not tickers:
-    st.info("Enter at least one ticker in the sidebar.")
-    st.stop()
 
 results, loaded, problems = {}, {}, []
 progress = st.progress(0.0, text="Loading data")

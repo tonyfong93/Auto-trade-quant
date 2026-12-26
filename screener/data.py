@@ -13,6 +13,23 @@ import pandas as pd
 
 CHAIN_COLUMNS = ["strike", "t", "iv", "oi", "is_call"]
 MIN_IV = 0.01
+OHLCV = ["Open", "High", "Low", "Close", "Volume"]
+MARKET_TZ = "America/New_York"
+
+
+def regular_session(frame):
+    """Keep 09:30-16:00 New York bars, with the index as New York clock time."""
+    if frame.index.tz is not None:
+        frame = frame.tz_convert(MARKET_TZ).tz_localize(None)
+    return frame.between_time("09:30", "15:59")
+
+
+def to_two_minute(frame):
+    return (
+        frame.resample("2min")
+        .agg({"Open": "first", "High": "max", "Low": "min", "Close": "last", "Volume": "sum"})
+        .dropna()
+    )
 
 
 def clean_chain(frames, spot):
@@ -48,6 +65,14 @@ class YahooProvider:
         if frame.empty:
             raise ValueError("no price data")
         return frame[["Open", "High", "Low", "Close", "Volume"]].dropna()
+
+    def intraday(self, ticker):
+        import yfinance as yf
+
+        frame = yf.Ticker(ticker).history(period="5d", interval="2m", auto_adjust=True)
+        if frame.empty:
+            raise ValueError("no intraday data")
+        return regular_session(frame[OHLCV].dropna())
 
     def chain(self, ticker, spot, max_days):
         import yfinance as yf
@@ -131,6 +156,29 @@ class TradierProvider:
             columns={"open": "Open", "high": "High", "low": "Low", "close": "Close", "volume": "Volume"}
         )[["Open", "High", "Low", "Close", "Volume"]]
         return frame.apply(pd.to_numeric, errors="coerce").dropna().sort_index()
+
+    def intraday(self, ticker):
+        today = date.today()
+        payload = self._fetch(
+            "/markets/timesales",
+            {
+                "symbol": ticker,
+                "interval": "1min",
+                "start": f"{(today - timedelta(days=7)).isoformat()} 09:30",
+                "end": f"{today.isoformat()} 16:00",
+                "session_filter": "open",
+            },
+        )
+        rows = _as_list((payload.get("series") or {}).get("data"))
+        if not rows:
+            raise ValueError("no intraday data")
+        frame = pd.DataFrame(rows)
+        frame.index = pd.to_datetime(frame["time"])
+        frame = frame.rename(
+            columns={"open": "Open", "high": "High", "low": "Low", "close": "Close", "volume": "Volume"}
+        )[OHLCV]
+        frame = frame.apply(pd.to_numeric, errors="coerce").dropna().sort_index()
+        return to_two_minute(regular_session(frame))
 
     def chain(self, ticker, spot, max_days):
         payload = self._fetch("/markets/options/expirations", {"symbol": ticker})
@@ -229,6 +277,28 @@ class MassiveProvider:
         )[["Open", "High", "Low", "Close", "Volume"]]
         return frame.apply(pd.to_numeric, errors="coerce").dropna().sort_index()
 
+    def intraday(self, ticker):
+        today = date.today()
+        start = (today - timedelta(days=7)).isoformat()
+        symbol = urllib.parse.quote(ticker, safe="")
+        try:
+            payload = self._fetch(
+                f"{self._base_url()}/v2/aggs/ticker/{symbol}/range/2/minute/{start}/{today.isoformat()}",
+                {"adjusted": "true", "sort": "asc", "limit": 50000},
+            )
+        except NotEntitledError:
+            return self._fallback.intraday(ticker)
+        results = payload.get("results") or []
+        if not results:
+            raise ValueError("no intraday data")
+        frame = pd.DataFrame(results)
+        frame.index = pd.to_datetime(frame["t"], unit="ms", utc=True)
+        frame = frame.rename(
+            columns={"o": "Open", "h": "High", "l": "Low", "c": "Close", "v": "Volume"}
+        )[OHLCV]
+        frame = frame.apply(pd.to_numeric, errors="coerce").dropna().sort_index()
+        return regular_session(frame)
+
     def chain(self, ticker, spot, max_days):
         today = date.today()
         url = f"{self._base_url()}/v3/snapshot/options/{urllib.parse.quote(ticker, safe='')}"
@@ -292,6 +362,35 @@ class DemoProvider:
             },
             index=pd.bdate_range(end=pd.Timestamp(date.today()), periods=bars),
         )
+
+    def intraday(self, ticker):
+        rng = self._rng(ticker, "intraday")
+        end = pd.Timestamp(date.today())
+        sessions = pd.bdate_range(end=end, periods=2)
+        level = rng.uniform(20, 300)
+        frames = []
+        for number, day in enumerate(sessions):
+            bars = 195 if number == 0 else int(rng.integers(30, 196))
+            noise = rng.uniform(0.0003, 0.0012) if number else 0.0012
+            if number:
+                level *= 1 + rng.uniform(-0.015, 0.015)
+            close = level * np.exp(np.cumsum(rng.normal(0, noise, bars)))
+            open_ = np.concatenate(([level], close[:-1]))
+            wick = close * rng.uniform(0.0001, 0.0006, bars)
+            frames.append(
+                pd.DataFrame(
+                    {
+                        "Open": open_,
+                        "High": np.maximum(open_, close) + wick,
+                        "Low": np.minimum(open_, close) - wick,
+                        "Close": close,
+                        "Volume": rng.integers(10_000, 200_000, bars),
+                    },
+                    index=pd.date_range(day + pd.Timedelta("09:30:00"), periods=bars, freq="2min"),
+                )
+            )
+            level = close[-1]
+        return pd.concat(frames)
 
     def chain(self, ticker, spot, max_days):
         rng = self._rng(ticker, "chain")

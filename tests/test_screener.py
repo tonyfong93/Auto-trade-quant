@@ -18,6 +18,7 @@ from screener.data import (  # noqa: E402
     TradierProvider,
     clean_chain,
 )
+from screener.daytrade import DaySettings, evaluate_day, split_sessions  # noqa: E402
 from screener.signals import Settings, evaluate  # noqa: E402
 from screener.swings import count_tests, zigzag  # noqa: E402
 
@@ -301,6 +302,147 @@ class MassiveProviderTest(unittest.TestCase):
             for url in ("https://evil.example/v3/x", "https://api.massive.com.evil.example/x"):
                 with self.assertRaisesRegex(ValueError, "unexpected host"):
                     MassiveProvider()._http_get(url, None)
+
+
+def session(day, closes, wick=0.0):
+    """2-minute bars from 09:30 whose open is the previous close."""
+    closes = [float(value) for value in closes]
+    opens = [closes[0]] + closes[:-1]
+    return pd.DataFrame(
+        {
+            "Open": opens,
+            "High": [max(o, c) + wick for o, c in zip(opens, closes)],
+            "Low": [min(o, c) - wick for o, c in zip(opens, closes)],
+            "Close": closes,
+        },
+        index=pd.date_range(f"{day} 09:30", periods=len(closes), freq="2min"),
+    )
+
+
+class DayTradeTest(unittest.TestCase):
+    # Yesterday: high 102, low 98, close 100.
+    previous = session("2026-12-22", [100, 102, 98, 100])
+
+    def today(self, closes):
+        return session("2026-12-23", closes)
+
+    def test_gap_up_projects_upward_target(self):
+        row = evaluate_day(self.previous, self.today([100.5, 100.6]))
+
+        self.assertEqual(row["direction"], "up")
+        self.assertAlmostEqual(row["target"], 98 + 4 * 2.618)
+        self.assertAlmostEqual(row["gap_pct"], 0.5)
+        self.assertTrue(row["signal"])
+        self.assertAlmostEqual(row["to_target_pct"], (row["target"] - 100.6) / 100.6 * 100)
+
+    def test_gap_down_projects_downward_target(self):
+        row = evaluate_day(self.previous, self.today([99.5, 99.4]))
+
+        self.assertEqual(row["direction"], "down")
+        self.assertAlmostEqual(row["target"], 102 - 4 * 2.618)
+        self.assertTrue(row["signal"])
+
+    def test_no_signal_when_open_gap_exceeds_limit(self):
+        self.assertFalse(evaluate_day(self.previous, self.today([101.5]))["signal"])
+        self.assertFalse(evaluate_day(self.previous, self.today([98.5]))["signal"])
+        self.assertTrue(evaluate_day(self.previous, self.today([101.0]))["signal"])
+        self.assertTrue(
+            evaluate_day(self.previous, self.today([101.5]), DaySettings(max_gap_pct=2))["signal"]
+        )
+
+    def test_no_signal_when_open_already_reached_target(self):
+        tight = session("2026-12-22", [100.1, 100.2, 100.0, 100.1])
+        up = evaluate_day(tight, self.today([100.6]))
+        down = evaluate_day(tight, self.today([99.6]))
+
+        for row in (up, down):
+            self.assertTrue(row["gap_ok"])
+            self.assertTrue(row["reached_at_open"])
+            self.assertFalse(row["signal"])
+
+    def test_flat_open_has_no_direction_or_signal(self):
+        row = evaluate_day(self.previous, self.today([100, 100.2]))
+
+        self.assertIsNone(row["direction"])
+        self.assertIsNone(row["target"])
+        self.assertFalse(row["signal"])
+
+    def test_breakout_ready_needs_enough_candles_in_a_narrow_band(self):
+        narrow = [100.5 + 0.2 * (i % 2) for i in range(40)]
+        wide = narrow[:-1] + [103.0]
+
+        self.assertTrue(evaluate_day(self.previous, self.today(narrow))["breakout_ready"])
+        self.assertFalse(evaluate_day(self.previous, self.today(narrow[:39]))["breakout_ready"])
+        self.assertFalse(evaluate_day(self.previous, self.today(wide))["breakout_ready"])
+        self.assertTrue(
+            evaluate_day(self.previous, self.today(wide), DaySettings(max_band_pct=3))["breakout_ready"]
+        )
+
+    def test_split_sessions_returns_last_two_days(self):
+        bars_ = pd.concat(
+            [session("2026-12-21", [1, 2]), session("2026-12-22", [3, 4, 5]), session("2026-12-23", [6])]
+        )
+        previous, today = split_sessions(bars_)
+
+        self.assertEqual(previous["Close"].tolist(), [3, 4, 5])
+        self.assertEqual(today["Close"].tolist(), [6])
+        with self.assertRaises(ValueError):
+            split_sessions(session("2026-12-23", [1, 2]))
+
+
+class IntradayProviderTest(unittest.TestCase):
+    def test_tradier_one_minute_bars_become_two_minute(self):
+        def bar(time, o, h, l, c):
+            return {"time": time, "open": o, "high": h, "low": l, "close": c, "volume": 10}
+
+        rows = [
+            bar("2026-12-23T09:30:00", 10, 11, 9.5, 10.5),
+            bar("2026-12-23T09:31:00", 10.5, 12, 10, 11),
+            bar("2026-12-23T09:32:00", 11, 11.5, 10.8, 11.2),
+        ]
+        provider = TradierProvider(fetch=lambda path, params: {"series": {"data": rows}})
+        frame = provider.intraday("AAPL")
+
+        self.assertEqual([str(stamp.time()) for stamp in frame.index], ["09:30:00", "09:32:00"])
+        self.assertEqual(frame.iloc[0][["Open", "High", "Low", "Close", "Volume"]].tolist(), [10, 12, 9.5, 11, 20])
+
+        empty = TradierProvider(fetch=lambda path, params: {"series": None})
+        with self.assertRaises(ValueError):
+            empty.intraday("AAPL")
+
+    def test_massive_converts_to_new_york_time_and_drops_extended_hours(self):
+        def bar(stamp, close):
+            millis = int(pd.Timestamp(stamp, tz="America/New_York").timestamp() * 1000)
+            return {"t": millis, "o": close, "h": close, "l": close, "c": close, "v": 5}
+
+        results = [
+            bar("2026-12-23 09:28", 1),
+            bar("2026-12-23 09:30", 2),
+            bar("2026-12-23 15:58", 3),
+            bar("2026-12-23 16:00", 4),
+        ]
+        provider = MassiveProvider(fetch=lambda url, params: {"results": results})
+        frame = provider.intraday("AAPL")
+
+        self.assertEqual(frame["Close"].tolist(), [2, 3])
+        self.assertEqual(str(frame.index[0]), "2026-12-23 09:30:00")
+
+    def test_massive_falls_back_when_plan_lacks_intraday_prices(self):
+        def fetch(url, params):
+            raise NotEntitledError("no")
+
+        fallback = mock.Mock()
+        fallback.intraday.return_value = "yahoo bars"
+
+        self.assertEqual(MassiveProvider(fetch=fetch, fallback=fallback).intraday("AAPL"), "yahoo bars")
+
+    def test_demo_intraday_feeds_the_day_trade_rules(self):
+        previous, today = split_sessions(DemoProvider().intraday("DEMO"))
+        row = evaluate_day(previous, today)
+
+        self.assertEqual(len(previous), 195)
+        self.assertEqual(row["candles"], len(today))
+        self.assertEqual(str(today.index[0].time()), "09:30:00")
 
 
 class EvaluateTest(unittest.TestCase):
