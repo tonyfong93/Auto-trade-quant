@@ -255,7 +255,7 @@ class MassiveProviderTest(unittest.TestCase):
         provider = self.provider({self.prices_url("AAPL"): NotEntitledError("no")}, fallback)
 
         self.assertEqual(provider.prices("AAPL"), "yahoo prices")
-        fallback.prices.assert_called_once_with("AAPL")
+        fallback.prices.assert_called_once_with("AAPL", 365)
 
     def test_prices_raise_when_empty(self):
         with self.assertRaises(ValueError):

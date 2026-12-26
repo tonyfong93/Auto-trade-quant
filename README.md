@@ -47,7 +47,12 @@ Data sources:
 - **Demo (synthetic)**: fake data for trying the dashboard offline.
 
 The **Section** switch at the top of the sidebar chooses between the swing
-screener and the day-trade signals.
+screener, the day-trade signals and the backtest.
+
+**Stock detail** also embeds a TradingView chart (daily for swing, 1-minute for
+day trade). It loads from TradingView in your browser with TradingView's own
+data, so prices can differ from the scan. The signal levels appear only on the
+dashboard's own chart.
 
 ### Day-trade signals
 
@@ -90,6 +95,28 @@ Exposure is computed from open interest with Black-Scholes greeks, counting
 calls as positive and puts as negative. It does not know who is long or short
 each contract, so treat it as an estimate. All thresholds are sidebar settings.
 The 3-4 wave entry is left to your reading of the swing chart.
+
+### Backtest
+
+Replays a setup on past bars with the rule settings from the sidebar.
+
+| | Swing trade | Day trade |
+| - | ----------- | --------- |
+| Entry signal | First close above resistance with rules 1 and 7 passing | First close outside the narrow range after 40 candles, in the target direction, with rules 1 and 2 passing |
+| Stop | Last confirmed swing low | Other side of the range |
+| Target | Fib 1.618 | Fib 2.618 |
+| Otherwise | Held until stop or target | Closed at the end of the day |
+
+- Entries fill at the next bar's open. If one bar touches both stop and target,
+  the stop is counted. A bar opening beyond a level fills at its open.
+- Each stock holds one swing trade at a time, or takes one day trade per day.
+- Swing trades still open at the end are listed but left out of the statistics.
+- Wall attempts and delta (rules 3 and 4) are not tested, because the data
+  sources here provide no past open interest.
+- Yahoo has about 60 days of 2-minute candles and Tradier about 20 days.
+  Massive history depends on the plan.
+- Returns are summed over equal-sized trades, after the cost setting. Past
+  results do not predict future ones.
 
 ## Run the receiver
 

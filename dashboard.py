@@ -10,9 +10,11 @@ import pandas as pd
 import streamlit as st
 
 from screener import options
+from screener.backtest import backtest_day, backtest_swing, summarize_trades
 from screener.data import PROVIDERS
 from screener.daytrade import DaySettings, evaluate_day, split_sessions
 from screener.signals import RULES, Settings, evaluate
+from screener.tradingview import chart_html
 
 DEFAULT_TICKERS = "AAPL, MSFT, NVDA, AMD, TSLA, META, AMZN, GOOGL, PLTR, COIN"
 TICKER_PATTERN = re.compile(r"^[A-Z0-9.\-]{1,10}$")
@@ -30,6 +32,15 @@ def load(source, ticker, max_days):
         return prices, provider.chain(ticker, spot, max_days), None
     except Exception as error:  # options data is optional; price rules still run
         return prices, None, str(error)
+
+
+def tradingview_chart(ticker, interval):
+    st.markdown("**TradingView chart**")
+    st.iframe(chart_html(ticker, interval, 560), height=560)
+    st.caption(
+        "Loaded from TradingView with its own data, so prices can differ from the scan. "
+        "It does not show the signal levels."
+    )
 
 
 def parse_tickers(text):
@@ -233,39 +244,169 @@ def day_section(source, tickers, settings):
     third.metric("Gap from yesterday's close", f"{row['gap_pct']:+.2f}%")
     fourth.metric("Range since open", f"{row['band_pct']:.2f}%", f"{row['candles']} candles", delta_color="off")
     st.altair_chart(intraday_chart(sessions[selected], row), width="stretch")
+    tradingview_chart(selected, "1")
+
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def run_backtest(source, ticker, setup, settings, days, cost_pct):
+    """Return (trades, first bar, last bar) for one ticker."""
+    provider = PROVIDERS[source]
+    if setup == "Day trade":
+        bars = provider.intraday(ticker, days)
+        return backtest_day(ticker, bars, settings, cost_pct), bars.index[0], bars.index[-1]
+    prices = provider.prices(ticker, days)
+    if len(prices) <= settings.lookback + 1:
+        raise ValueError("not enough price history for this lookback")
+    trades = backtest_swing(ticker, prices, settings, cost_pct)
+    return trades, prices.index[settings.lookback], prices.index[-1]
+
+
+def backtest_section(source, tickers, setup, settings, days, cost_pct):
+    st.title(f"Backtest: {setup.lower()}")
+    if setup == "Day trade":
+        st.caption(
+            f"Source: {source}. Entry: next 2-minute open after a close outside the narrow range, "
+            "in the target direction. Stop: other side of the range. Target: Fib 2.618. "
+            "Open trades close at the end of the day."
+        )
+    else:
+        st.caption(
+            f"Source: {source}. Entry: next open after the first close above resistance, when the "
+            "attempts and washes rules pass. Stop: last swing low. Target: Fib 1.618. "
+            "The delta and gamma rules are not tested: there is no past open interest."
+        )
+
+    trades, periods, problems = [], [], []
+    progress = st.progress(0.0, text="Running backtest")
+    for position, ticker in enumerate(tickers, start=1):
+        try:
+            found, first, last = run_backtest(source, ticker, setup, settings, days, cost_pct)
+            trades.extend(found)
+            periods.append((first, last))
+        except Exception as error:
+            problems.append(f"{ticker}: {error}")
+        progress.progress(position / len(tickers), text=f"Tested {ticker}")
+    progress.empty()
+
+    if problems:
+        with st.expander(f"{len(problems)} data problem(s)"):
+            st.write("\n".join(f"- {problem}" for problem in problems))
+    if not periods:
+        st.error("No ticker could be tested.")
+        return
+
+    first = min(period[0] for period in periods)
+    last = max(period[1] for period in periods)
+    st.caption(f"Tested {len(periods)} stock(s), {first:%Y-%m-%d} to {last:%Y-%m-%d}.")
+    table, stats = summarize_trades(trades)
+    if table.empty:
+        st.info("The setup produced no trades. Try more history, more tickers or looser rules.")
+        return
+
+    def show(value, pattern):
+        return "n/a" if value is None else pattern.format(value)
+
+    top, bottom = st.columns(4), st.columns(4)
+    top[0].metric("Closed trades", stats["trades"])
+    top[1].metric("Win rate", show(stats["win_rate"], "{:.0f}%"))
+    top[2].metric("Average return", show(stats["average"], "{:+.2f}%"))
+    top[3].metric("Average R", show(stats["average_r"], "{:+.2f}"))
+    bottom[0].metric("Sum of returns", show(stats["total"], "{:+.2f}%"))
+    bottom[1].metric("Profit factor", show(stats["profit_factor"], "{:.2f}"))
+    bottom[2].metric("Largest drawdown", show(stats["drawdown"], "{:.2f} pts"))
+    bottom[3].metric("Still open", stats["open"])
+    if stats["trades"] < 30:
+        st.warning("Fewer than 30 closed trades: too few to judge whether the setup works.")
+
+    closed = table[table["reason"] != "open"].sort_values("exit_time")
+    if not closed.empty:
+        curve = pd.DataFrame(
+            {"time": closed["exit_time"], "total": closed["return_pct"].astype(float).cumsum()}
+        )
+        st.altair_chart(
+            alt.Chart(curve)
+            .mark_line(point=True, color="#4c78a8")
+            .encode(
+                x=alt.X("time:T", title=None),
+                y=alt.Y("total:Q", title="Sum of returns (%)"),
+                tooltip=["time:T", alt.Tooltip("total:Q", format="+.2f")],
+            )
+            .properties(height=280),
+            width="stretch",
+        )
+
+    names = {
+        "ticker": "Ticker", "side": "Side", "entry_time": "Entry time", "entry": "Entry",
+        "stop": "Stop", "target": "Target", "exit_time": "Exit time", "exit": "Exit",
+        "reason": "Exit reason", "return_pct": "Return (%)", "r_multiple": "R",
+    }
+    shown = table.sort_values("entry_time", ascending=False).rename(columns=names)
+    st.dataframe(
+        shown,
+        hide_index=True,
+        width="stretch",
+        column_config={
+            name: st.column_config.NumberColumn(format="%.2f")
+            for name in ("Entry", "Stop", "Target", "Exit", "Return (%)", "R")
+        },
+    )
+    st.download_button("Download trades (CSV)", shown.to_csv(index=False), "backtest.csv", "text/csv")
+    st.caption("Past results do not predict future ones. Returns use equal-sized trades, not compounded.")
+    tradingview_chart(
+        st.selectbox("Chart", sorted(table["ticker"].unique())), "1" if setup == "Day trade" else "D"
+    )
 
 
 with st.sidebar:
     st.header("Scan")
-    mode = st.radio("Section", ["Swing trade", "Day trade"])
+    mode = st.radio("Section", ["Swing trade", "Day trade", "Backtest"])
+    backtesting = mode == "Backtest"
+    setup = st.radio("Setup to test", ["Swing trade", "Day trade"]) if backtesting else mode
     with st.form("scan"):
         source = st.selectbox("Data source", list(PROVIDERS), key="source")
         ticker_text = st.text_area("Tickers", DEFAULT_TICKERS, height=100, key="tickers")
-        if mode == "Swing trade":
-            max_days = st.slider("Option expiries within (days)", 7, 120, 45)
+        if setup == "Swing trade":
+            if not backtesting:
+                max_days = st.slider("Option expiries within (days)", 7, 120, 45)
             st.subheader("Chart rules")
             lookback = st.slider("Lookback (trading days)", 40, 250, 120)
             reversal_pct = st.slider("Swing size (%)", 2.0, 15.0, 5.0, 0.5)
             tolerance_pct = st.slider("Level tolerance (%)", 0.5, 5.0, 2.0, 0.5)
             tests = st.slider("Break-through attempts", 1, 8, (3, 5))
             washes = st.slider("Bottom washes", 1, 8, (3, 4))
-            st.subheader("Options rules")
-            dex_ratio_min = st.slider("Minimum delta ratio", 0.0, 1.0, 0.3, 0.05)
-            flip_warn_pct = st.slider("Gamma-zero warning distance (%)", 0.5, 10.0, 3.0, 0.5)
+            option_rules = {}
+            if not backtesting:
+                st.subheader("Options rules")
+                option_rules["dex_ratio_min"] = st.slider("Minimum delta ratio", 0.0, 1.0, 0.3, 0.05)
+                option_rules["flip_warn_pct"] = st.slider(
+                    "Gamma-zero warning distance (%)", 0.5, 10.0, 3.0, 0.5
+                )
         else:
             st.subheader("Day-trade rules")
             max_gap_pct = st.slider("Maximum open gap from yesterday's close (%)", 0.1, 5.0, 1.0, 0.1)
             min_candles = st.slider("Candles before breakout alert (2-minute)", 10, 120, 40)
             max_band_pct = st.slider("Maximum range since the open (%)", 0.2, 5.0, 1.5, 0.1)
-        st.form_submit_button("Scan", type="primary")
+        if backtesting:
+            st.subheader("Backtest")
+            if setup == "Day trade":
+                history_days = st.slider("History (calendar days)", 10, 365, 59)
+                st.caption("Yahoo has at most 59 days of 2-minute candles, Tradier about 19.")
+            else:
+                history_days = 365 * st.slider("History (years)", 1, 10, 5)
+            cost_pct = st.number_input("Cost per round trip (%)", 0.0, 2.0, 0.05, 0.01)
+        st.form_submit_button("Run backtest" if backtesting else "Scan", type="primary")
 
 tickers = parse_tickers(ticker_text)
 if not tickers:
     st.info("Enter at least one ticker in the sidebar.")
     st.stop()
 
-if mode == "Day trade":
-    day_section(source, tickers, DaySettings(max_gap_pct, min_candles, max_band_pct))
+if setup == "Day trade":
+    day_settings = DaySettings(max_gap_pct, min_candles, max_band_pct)
+    if backtesting:
+        backtest_section(source, tickers, setup, day_settings, history_days, cost_pct)
+    else:
+        day_section(source, tickers, day_settings)
     st.stop()
 
 settings = Settings(
@@ -276,9 +417,12 @@ settings = Settings(
     tests_max=tests[1],
     washes_min=washes[0],
     washes_max=washes[1],
-    dex_ratio_min=dex_ratio_min,
-    flip_warn_pct=flip_warn_pct,
+    **option_rules,
 )
+
+if backtesting:
+    backtest_section(source, tickers, setup, settings, history_days, cost_pct)
+    st.stop()
 
 st.title("Swing signal screener")
 st.caption(
@@ -375,6 +519,7 @@ row = results[selected]
 prices, chain = loaded[selected]
 
 st.altair_chart(price_chart(prices, row, settings.lookback), width="stretch")
+tradingview_chart(selected, "D")
 
 if chain is None or chain.empty:
     st.info("No options data for this stock, so the exposure charts are unavailable.")

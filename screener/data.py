@@ -58,18 +58,22 @@ class YahooProvider:
 
     name = "Yahoo Finance"
 
-    def prices(self, ticker):
+    def prices(self, ticker, days=365):
         import yfinance as yf
 
-        frame = yf.Ticker(ticker).history(period="1y", interval="1d", auto_adjust=True)
+        frame = yf.Ticker(ticker).history(
+            start=date.today() - timedelta(days=days), interval="1d", auto_adjust=True
+        )
         if frame.empty:
             raise ValueError("no price data")
         return frame[["Open", "High", "Low", "Close", "Volume"]].dropna()
 
-    def intraday(self, ticker):
+    def intraday(self, ticker, days=7):
         import yfinance as yf
 
-        frame = yf.Ticker(ticker).history(period="5d", interval="2m", auto_adjust=True)
+        # Yahoo only serves 2-minute bars for the last 60 days.
+        start = date.today() - timedelta(days=min(days, 59))
+        frame = yf.Ticker(ticker).history(start=start, interval="2m", auto_adjust=True)
         if frame.empty:
             raise ValueError("no intraday data")
         return regular_session(frame[OHLCV].dropna())
@@ -136,35 +140,36 @@ class TradierProvider:
                 raise ValueError("Tradier rejected the token (check TRADIER_SANDBOX)") from None
             raise ValueError(f"Tradier returned HTTP {error.code}") from None
 
-    def prices(self, ticker):
+    def prices(self, ticker, days=365):
         today = date.today()
         payload = self._fetch(
             "/markets/history",
             {
                 "symbol": ticker,
                 "interval": "daily",
-                "start": (today - timedelta(days=365)).isoformat(),
+                "start": (today - timedelta(days=days)).isoformat(),
                 "end": today.isoformat(),
             },
         )
-        days = _as_list((payload.get("history") or {}).get("day"))
-        if not days:
+        rows = _as_list((payload.get("history") or {}).get("day"))
+        if not rows:
             raise ValueError("no price data")
-        frame = pd.DataFrame(days)
+        frame = pd.DataFrame(rows)
         frame.index = pd.to_datetime(frame["date"])
         frame = frame.rename(
             columns={"open": "Open", "high": "High", "low": "Low", "close": "Close", "volume": "Volume"}
         )[["Open", "High", "Low", "Close", "Volume"]]
         return frame.apply(pd.to_numeric, errors="coerce").dropna().sort_index()
 
-    def intraday(self, ticker):
+    def intraday(self, ticker, days=7):
         today = date.today()
+        days = min(days, 19)  # Tradier keeps about 20 days of 1-minute bars.
         payload = self._fetch(
             "/markets/timesales",
             {
                 "symbol": ticker,
                 "interval": "1min",
-                "start": f"{(today - timedelta(days=7)).isoformat()} 09:30",
+                "start": f"{(today - timedelta(days=days)).isoformat()} 09:30",
                 "end": f"{today.isoformat()} 16:00",
                 "session_filter": "open",
             },
@@ -256,18 +261,27 @@ class MassiveProvider:
                 raise NotEntitledError("Massive rate limit reached") from None
             raise ValueError(f"Massive returned HTTP {error.code}") from None
 
-    def prices(self, ticker):
+    def _bars(self, url, params):
+        results = []
+        for _ in range(self.max_pages):
+            payload = self._fetch(url, params)
+            results.extend(payload.get("results") or [])
+            url, params = payload.get("next_url"), None
+            if not url:
+                break
+        return results
+
+    def prices(self, ticker, days=365):
         today = date.today()
-        start = (today - timedelta(days=365)).isoformat()
+        start = (today - timedelta(days=days)).isoformat()
         symbol = urllib.parse.quote(ticker, safe="")
         try:
-            payload = self._fetch(
+            results = self._bars(
                 f"{self._base_url()}/v2/aggs/ticker/{symbol}/range/1/day/{start}/{today.isoformat()}",
                 {"adjusted": "true", "sort": "asc", "limit": 5000},
             )
         except NotEntitledError:
-            return self._fallback.prices(ticker)
-        results = payload.get("results") or []
+            return self._fallback.prices(ticker, days)
         if not results:
             raise ValueError("no price data")
         frame = pd.DataFrame(results)
@@ -277,18 +291,17 @@ class MassiveProvider:
         )[["Open", "High", "Low", "Close", "Volume"]]
         return frame.apply(pd.to_numeric, errors="coerce").dropna().sort_index()
 
-    def intraday(self, ticker):
+    def intraday(self, ticker, days=7):
         today = date.today()
-        start = (today - timedelta(days=7)).isoformat()
+        start = (today - timedelta(days=days)).isoformat()
         symbol = urllib.parse.quote(ticker, safe="")
         try:
-            payload = self._fetch(
+            results = self._bars(
                 f"{self._base_url()}/v2/aggs/ticker/{symbol}/range/2/minute/{start}/{today.isoformat()}",
                 {"adjusted": "true", "sort": "asc", "limit": 50000},
             )
         except NotEntitledError:
-            return self._fallback.intraday(ticker)
-        results = payload.get("results") or []
+            return self._fallback.intraday(ticker, days)
         if not results:
             raise ValueError("no intraday data")
         frame = pd.DataFrame(results)
@@ -341,9 +354,9 @@ class DemoProvider:
     def _rng(self, ticker, salt):
         return np.random.default_rng(zlib.crc32(f"{ticker}:{salt}".encode()))
 
-    def prices(self, ticker):
+    def prices(self, ticker, days=365):
         rng = self._rng(ticker, "prices")
-        bars = 252
+        bars = round(days * 252 / 365)
         level = rng.uniform(20, 300)
         swing = rng.uniform(0.06, 0.16)
         cycle = rng.uniform(18, 40)
@@ -363,14 +376,14 @@ class DemoProvider:
             index=pd.bdate_range(end=pd.Timestamp(date.today()), periods=bars),
         )
 
-    def intraday(self, ticker):
+    def intraday(self, ticker, days=7):
         rng = self._rng(ticker, "intraday")
         end = pd.Timestamp(date.today())
-        sessions = pd.bdate_range(end=end, periods=2)
+        sessions = pd.bdate_range(end=end, periods=2 if days <= 7 else days * 5 // 7)
         level = rng.uniform(20, 300)
         frames = []
         for number, day in enumerate(sessions):
-            bars = 195 if number == 0 else int(rng.integers(30, 196))
+            bars = 195 if number < len(sessions) - 1 else int(rng.integers(30, 196))
             noise = rng.uniform(0.0003, 0.0012) if number else 0.0012
             if number:
                 level *= 1 + rng.uniform(-0.015, 0.015)
