@@ -8,7 +8,10 @@ import pandas as pd
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from screener import options  # noqa: E402
-from screener.data import DemoProvider, clean_chain  # noqa: E402
+from datetime import date, timedelta  # noqa: E402
+from unittest import mock  # noqa: E402
+
+from screener.data import DemoProvider, TradierProvider, clean_chain  # noqa: E402
 from screener.signals import Settings, evaluate  # noqa: E402
 from screener.swings import count_tests, zigzag  # noqa: E402
 
@@ -122,6 +125,82 @@ class CleanChainTest(unittest.TestCase):
     def test_returns_empty_when_no_iv_is_usable(self):
         raw = chain_of([(100, 0.1, 0.0, 10, True)])
         self.assertTrue(clean_chain([raw], spot=100).empty)
+
+
+class TradierProviderTest(unittest.TestCase):
+    near = (date.today() + timedelta(days=10)).isoformat()
+    far = (date.today() + timedelta(days=200)).isoformat()
+
+    def provider(self, responses):
+        self.calls = []
+
+        def fetch(path, params):
+            self.calls.append((path, params))
+            return responses[path]
+
+        return TradierProvider(fetch=fetch)
+
+    def test_prices_are_parsed_and_sorted(self):
+        provider = self.provider(
+            {
+                "/markets/history": {
+                    "history": {
+                        "day": [
+                            {"date": "2026-12-23", "open": 11, "high": 13, "low": 10, "close": 12, "volume": 500},
+                            {"date": "2026-12-22", "open": 10, "high": 12, "low": 9, "close": 11, "volume": 400},
+                        ]
+                    }
+                }
+            }
+        )
+        prices = provider.prices("AAPL")
+
+        self.assertEqual(prices["Close"].tolist(), [11, 12])
+        self.assertEqual(list(prices.columns), ["Open", "High", "Low", "Close", "Volume"])
+        self.assertEqual(self.calls[0][1]["symbol"], "AAPL")
+
+    def test_prices_handle_single_day_and_empty_history(self):
+        single = {"date": "2026-12-23", "open": 11, "high": 13, "low": 10, "close": 12, "volume": 500}
+        prices = self.provider({"/markets/history": {"history": {"day": single}}}).prices("AAPL")
+        self.assertEqual(len(prices), 1)
+
+        with self.assertRaises(ValueError):
+            self.provider({"/markets/history": {"history": None}}).prices("NOPE")
+
+    def test_chain_uses_expiries_in_range_and_reads_iv_and_open_interest(self):
+        provider = self.provider(
+            {
+                "/markets/options/expirations": {"expirations": {"date": [self.near, self.far]}},
+                "/markets/options/chains": {
+                    "options": {
+                        "option": [
+                            {"strike": 100, "option_type": "call", "open_interest": 50, "greeks": {"mid_iv": 0.3}},
+                            {"strike": 95, "option_type": "put", "open_interest": 20, "greeks": {"mid_iv": 0.0, "smv_vol": 0.4}},
+                            {"strike": 105, "option_type": "call", "open_interest": 0, "greeks": {"mid_iv": 0.3}},
+                            {"strike": 90, "option_type": "put", "open_interest": 10, "greeks": None},
+                        ]
+                    }
+                },
+            }
+        )
+        chain = provider.chain("AAPL", spot=100, max_days=45)
+
+        chain_calls = [params for path, params in self.calls if path == "/markets/options/chains"]
+        self.assertEqual([params["expiration"] for params in chain_calls], [self.near])
+        self.assertEqual(chain_calls[0]["greeks"], "true")
+        self.assertEqual(chain["strike"].tolist(), [100, 95, 90])
+        self.assertEqual(chain["is_call"].tolist(), [True, False, False])
+        self.assertEqual(chain["iv"].tolist(), [0.3, 0.4, 0.35])
+        self.assertAlmostEqual(chain["t"].iloc[0], 11 / 365)
+
+    def test_chain_is_empty_when_ticker_has_no_options(self):
+        provider = self.provider({"/markets/options/expirations": {"expirations": None}})
+        self.assertTrue(provider.chain("AAPL", spot=100, max_days=45).empty)
+
+    def test_missing_token_gives_clear_error(self):
+        with mock.patch.dict(os.environ, {"TRADIER_TOKEN": ""}):
+            with self.assertRaisesRegex(ValueError, "TRADIER_TOKEN is not set"):
+                TradierProvider().prices("AAPL")
 
 
 class EvaluateTest(unittest.TestCase):

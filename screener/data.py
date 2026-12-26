@@ -1,7 +1,12 @@
 """Price and options-chain sources for the screener."""
 
+import json
+import os
+import urllib.error
+import urllib.parse
+import urllib.request
 import zlib
-from datetime import date
+from datetime import date, timedelta
 
 import numpy as np
 import pandas as pd
@@ -70,6 +75,92 @@ class YahooProvider:
         return clean_chain(frames, spot)
 
 
+def _as_list(value):
+    """Tradier returns a bare item instead of a list when there is only one."""
+    if value is None:
+        return []
+    return value if isinstance(value, list) else [value]
+
+
+class TradierProvider:
+    """Tradier market data. Needs an API token in TRADIER_TOKEN.
+
+    Set TRADIER_SANDBOX=1 when the token is a sandbox (delayed data) token.
+    """
+
+    name = "Tradier"
+
+    def __init__(self, fetch=None):
+        self._fetch = fetch or self._http_get
+
+    def _http_get(self, path, params):
+        token = os.environ.get("TRADIER_TOKEN", "").strip()
+        if not token:
+            raise ValueError("TRADIER_TOKEN is not set")
+        sandbox = os.environ.get("TRADIER_SANDBOX", "").strip().lower() in ("1", "true", "yes")
+        host = "sandbox.tradier.com" if sandbox else "api.tradier.com"
+        request = urllib.request.Request(
+            f"https://{host}/v1{path}?{urllib.parse.urlencode(params)}",
+            headers={"Authorization": f"Bearer {token}", "Accept": "application/json"},
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=15) as response:
+                return json.loads(response.read())
+        except urllib.error.HTTPError as error:
+            if error.code == 401:
+                raise ValueError("Tradier rejected the token (check TRADIER_SANDBOX)") from None
+            raise ValueError(f"Tradier returned HTTP {error.code}") from None
+
+    def prices(self, ticker):
+        today = date.today()
+        payload = self._fetch(
+            "/markets/history",
+            {
+                "symbol": ticker,
+                "interval": "daily",
+                "start": (today - timedelta(days=365)).isoformat(),
+                "end": today.isoformat(),
+            },
+        )
+        days = _as_list((payload.get("history") or {}).get("day"))
+        if not days:
+            raise ValueError("no price data")
+        frame = pd.DataFrame(days)
+        frame.index = pd.to_datetime(frame["date"])
+        frame = frame.rename(
+            columns={"open": "Open", "high": "High", "low": "Low", "close": "Close", "volume": "Volume"}
+        )[["Open", "High", "Low", "Close", "Volume"]]
+        return frame.apply(pd.to_numeric, errors="coerce").dropna().sort_index()
+
+    def chain(self, ticker, spot, max_days):
+        payload = self._fetch("/markets/options/expirations", {"symbol": ticker})
+        today = date.today()
+        frames = []
+        for expiry in _as_list((payload.get("expirations") or {}).get("date")):
+            days = (date.fromisoformat(expiry) - today).days
+            if days < 0 or days > max_days:
+                continue
+            data = self._fetch(
+                "/markets/options/chains",
+                {"symbol": ticker, "expiration": expiry, "greeks": "true"},
+            )
+            rows = []
+            for contract in _as_list((data.get("options") or {}).get("option")):
+                greeks = contract.get("greeks") or {}
+                rows.append(
+                    {
+                        "strike": contract.get("strike"),
+                        "t": (days + 1) / 365.0,
+                        "iv": greeks.get("mid_iv") or greeks.get("smv_vol"),
+                        "oi": contract.get("open_interest"),
+                        "is_call": contract.get("option_type") == "call",
+                    }
+                )
+            if rows:
+                frames.append(pd.DataFrame(rows))
+        return clean_chain(frames, spot)
+
+
 class DemoProvider:
     """Synthetic data, repeatable per ticker. For trying the dashboard offline."""
 
@@ -126,4 +217,4 @@ class DemoProvider:
         return clean_chain(frames, spot)
 
 
-PROVIDERS = {provider.name: provider for provider in (YahooProvider(), DemoProvider())}
+PROVIDERS = {provider.name: provider for provider in (YahooProvider(), TradierProvider(), DemoProvider())}

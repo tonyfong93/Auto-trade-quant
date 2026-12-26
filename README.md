@@ -20,9 +20,20 @@ python3 -m venv .venv
 ```
 
 Open http://localhost:8501. Enter tickers in the sidebar and press **Scan**.
-The **Yahoo Finance** source is delayed, unofficial data fetched with
-`yfinance`; **Demo (synthetic)** generates fake data for trying the dashboard
-offline.
+Data sources:
+
+- **Yahoo Finance**: delayed, unofficial data fetched with `yfinance`.
+- **Tradier**: needs an API token from a Tradier account. Set it before
+  starting the dashboard, and never commit it:
+
+  ```sh
+  export TRADIER_TOKEN="your-token"
+  export TRADIER_SANDBOX=1   # only if it is a sandbox (delayed data) token
+  ```
+
+  On Streamlit Community Cloud, add the same two names under the app's
+  **Settings > Secrets** instead, for example `TRADIER_TOKEN = "your-token"`.
+- **Demo (synthetic)**: fake data for trying the dashboard offline.
 
 Swings are found with a zigzag: a turn counts once price reverses by the
 **Swing size**. Each stock gets a score out of four rules:
