@@ -12,7 +12,7 @@ def chart_html(ticker, interval, height):
         "symbol": ticker.replace("-", "."),
         "interval": interval,
         "timezone": "America/New_York",
-        "theme": "light",
+        "theme": "dark",
         "style": "1",
         "locale": "en",
         "allow_symbol_change": True,
@@ -20,7 +20,8 @@ def chart_html(ticker, interval, height):
         "height": height - 32,
     }
     settings = json.dumps(config).replace("<", "\\u003c")
-    return f"""<div class="tradingview-widget-container">
+    return f"""<style>body {{ margin: 0; background: #0e1117; }} a {{ color: #8b949e; }}</style>
+<div class="tradingview-widget-container">
 <div class="tradingview-widget-container__widget"></div>
 <div style="font: 12px sans-serif"><a href="https://www.tradingview.com/" rel="noopener nofollow" target="_blank">Chart by TradingView</a></div>
 <script type="text/javascript" src="{WIDGET_URL}" async>{settings}</script>

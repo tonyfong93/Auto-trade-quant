@@ -364,12 +364,13 @@ class DemoProvider:
         drift = np.cumsum(rng.normal(0.0002, 0.004, bars))
         wave = swing * np.sin(2 * np.pi * steps / cycle + rng.uniform(0, 6))
         close = level * np.exp(drift + wave)
+        open_ = np.concatenate((close[:1], close[:-1]))
         spread = close * rng.uniform(0.004, 0.02, bars)
         return pd.DataFrame(
             {
-                "Open": close,
-                "High": close + spread,
-                "Low": close - spread,
+                "Open": open_,
+                "High": np.maximum(open_, close) + spread / 2,
+                "Low": np.minimum(open_, close) - spread / 2,
                 "Close": close,
                 "Volume": rng.integers(1_000_000, 9_000_000, bars),
             },

@@ -1,4 +1,4 @@
-"""Web dashboard for the swing-signal screener.
+"""Web dashboard for the swing, day-trade and backtest pages.
 
 Run with:  streamlit run dashboard.py
 """
@@ -20,7 +20,57 @@ DEFAULT_TICKERS = "AAPL, MSFT, NVDA, AMD, TSLA, META, AMZN, GOOGL, PLTR, COIN"
 TICKER_PATTERN = re.compile(r"^[A-Z0-9.\-]{1,10}$")
 MAX_TICKERS = 50
 
-st.set_page_config(page_title="Swing signal screener", layout="wide")
+UP, DOWN, ACCENT, MUTED = "#26a69a", "#ef5350", "#2f81f7", "#8b949e"
+LEVEL_COLORS = {
+    "Resistance": "#f0b429",
+    "Fib 1.618": "#58a6ff",
+    "Fib 2.618": "#bc8cff",
+    "Call wall": "#ff9f5a",
+    "Gamma zero": "#f778ba",
+    "Target 2.618": "#bc8cff",
+    "Yesterday high": "#f0b429",
+    "Yesterday low": "#ff9f5a",
+    "Yesterday close": "#8b949e",
+}
+
+st.set_page_config(
+    page_title="Trade signal dashboard", page_icon=":material/candlestick_chart:", layout="wide"
+)
+st.html("<style>[data-testid='stMainBlockContainer'] { padding-top: 3.5rem; }</style>")
+
+
+def metric_row(items):
+    """Bordered cards from (label, value) pairs."""
+    for column, (label, value) in zip(st.columns(len(items)), items):
+        column.metric(label, value, border=True)
+
+
+def price_text(value):
+    return "n/a" if value is None else f"{value:,.2f}"
+
+
+def show_problems(problems):
+    if problems:
+        with st.expander(f"{len(problems)} data problem(s)", icon=":material/error:"):
+            st.write("\n".join(f"- {problem}" for problem in problems))
+
+
+def rule_badge(rule, row, chain):
+    name = {
+        "rule_breakout_tests": "Attempts",
+        "rule_wall_tests": "Wall attempts",
+        "rule_delta": "Delta",
+        "rule_washes": "Washes",
+    }[rule]
+    if rule in ("rule_wall_tests", "rule_delta") and (chain is None or chain.empty):
+        return f":gray-badge[{name}: no data]"
+    return f":green-badge[{name}: pass]" if row[rule] else f":red-badge[{name}: fail]"
+
+
+def color_sign(value):
+    if pd.isna(value) or value == 0:
+        return ""
+    return f"color: {UP if value > 0 else DOWN}"
 
 
 @st.cache_data(ttl=900, show_spinner=False)
@@ -35,7 +85,6 @@ def load(source, ticker, max_days):
 
 
 def tradingview_chart(ticker, interval):
-    st.markdown("**TradingView chart**")
     st.iframe(chart_html(ticker, interval, 560), height=560)
     st.caption(
         "Loaded from TradingView with its own data, so prices can differ from the scan. "
@@ -51,43 +100,64 @@ def parse_tickers(text):
     return tickers[:MAX_TICKERS]
 
 
-def level_rules(levels, orient):
-    """Labelled reference lines; orient is 'y' for prices or 'x' for strikes."""
-    data = pd.DataFrame(
-        [{"level": name, "value": value} for name, value in levels.items() if value]
-    )
-    if data.empty:
+def level_rules(levels):
+    """Labelled horizontal price lines, or None if no level is known."""
+    levels = {name: value for name, value in levels.items() if value}
+    if not levels:
         return None
-    encoding = {orient: alt.Y("value:Q") if orient == "y" else alt.X("value:Q")}
+    colors = alt.Scale(domain=list(levels), range=[LEVEL_COLORS[name] for name in levels])
     return (
-        alt.Chart(data)
-        .mark_rule(strokeDash=[5, 4])
-        .encode(color=alt.Color("level:N", title="Level"), tooltip=["level", "value"], **encoding)
+        alt.Chart(pd.DataFrame({"level": list(levels), "value": list(levels.values())}))
+        .mark_rule(strokeDash=[5, 4], strokeWidth=1.5)
+        .encode(
+            y=alt.Y("value:Q", title="Price"),
+            color=alt.Color("level:N", title=None, scale=colors, legend=alt.Legend(orient="top")),
+            tooltip=["level", alt.Tooltip("value:Q", format=",.2f")],
+        )
     )
+
+
+def candles(data, time):
+    """Candlestick layers; time is the name of the date or time column."""
+    color = alt.condition("datum.Close >= datum.Open", alt.value(UP), alt.value(DOWN))
+    scale = alt.Scale(zero=False)
+    base = alt.Chart(data).encode(
+        x=alt.X(f"{time}:T", title=None),
+        color=color,
+        tooltip=[f"{time}:T"]
+        + [alt.Tooltip(f"{name}:Q", format=",.2f") for name in ("Open", "High", "Low", "Close")],
+    )
+    return [
+        base.mark_rule().encode(y=alt.Y("Low:Q", title="Price", scale=scale), y2="High:Q"),
+        base.mark_bar(size=max(2, min(8, 600 // len(data)))).encode(
+            y=alt.Y("Open:Q", title="Price", scale=scale), y2="Close:Q"
+        ),
+    ]
 
 
 def price_chart(prices, row, lookback):
     window = prices.tail(lookback).reset_index()
     window.columns = ["date"] + list(window.columns[1:])
-    line = (
-        alt.Chart(window)
-        .mark_line(color="#8a8f98")
-        .encode(
-            x=alt.X("date:T", title=None),
-            y=alt.Y("Close:Q", title="Price", scale=alt.Scale(zero=False)),
-        )
-    )
     swings = pd.DataFrame(
         [
             {"date": window["date"].iloc[pivot.index], "price": pivot.price, "kind": pivot.kind}
             for pivot in row["pivots"]
         ]
     )
-    layers = [line]
+    layers = candles(window, "date")
     if not swings.empty:
-        base = alt.Chart(swings).encode(x="date:T", y="price:Q")
-        layers.append(base.mark_line(color="#4c78a8", strokeWidth=1))
-        layers.append(base.mark_point(filled=True, size=50).encode(shape="kind:N", tooltip=["date", "price", "kind"]))
+        base = alt.Chart(swings).encode(x="date:T", y=alt.Y("price:Q", title="Price"))
+        layers.append(base.mark_line(color=MUTED, strokeWidth=1))
+        layers.append(
+            base.mark_point(filled=True, size=45, color=ACCENT).encode(
+                shape=alt.Shape(
+                    "kind:N",
+                    legend=None,
+                    scale=alt.Scale(domain=["high", "low"], range=["triangle-down", "triangle-up"]),
+                ),
+                tooltip=["date", alt.Tooltip("price:Q", format=",.2f"), "kind"],
+            )
+        )
     rules = level_rules(
         {
             "Resistance": row["resistance"],
@@ -95,12 +165,11 @@ def price_chart(prices, row, lookback):
             "Fib 2.618": row["fib_2618"],
             "Call wall": row["call_wall"],
             "Gamma zero": row["gamma_flip"],
-        },
-        "y",
+        }
     )
     if rules is not None:
         layers.append(rules)
-    return alt.layer(*layers).resolve_scale(color="independent").properties(height=380)
+    return alt.layer(*layers).resolve_scale(color="independent").properties(height=460)
 
 
 def strike_chart(table, call_column, put_column, title, spot):
@@ -117,11 +186,11 @@ def strike_chart(table, call_column, put_column, title, spot):
         .encode(
             x=alt.X("strike:Q", title="Strike"),
             y=alt.Y("exposure:Q", title=title),
-            color=alt.Color("side:N", title=None, scale=alt.Scale(domain=["Calls", "Puts"], range=["#2ca02c", "#d62728"])),
+            color=alt.Color("side:N", title=None, scale=alt.Scale(domain=["Calls", "Puts"], range=[UP, DOWN]), legend=alt.Legend(orient="top")),
             tooltip=["strike", "side", alt.Tooltip("exposure:Q", format=",.2f")],
         )
     )
-    spot_line = alt.Chart(pd.DataFrame({"value": [spot]})).mark_rule(strokeDash=[5, 4]).encode(x="value:Q")
+    spot_line = alt.Chart(pd.DataFrame({"value": [spot]})).mark_rule(strokeDash=[5, 4], color=MUTED).encode(x="value:Q")
     return (bars + spot_line).properties(height=300)
 
 
@@ -133,24 +202,15 @@ def load_intraday(source, ticker):
 def intraday_chart(today, row):
     data = today.reset_index()
     data.columns = ["time"] + list(data.columns[1:])
-    line = (
-        alt.Chart(data)
-        .mark_line(color="#4c78a8")
-        .encode(
-            x=alt.X("time:T", title=None),
-            y=alt.Y("Close:Q", title="Price", scale=alt.Scale(zero=False)),
-            tooltip=["time:T", "Close:Q"],
-        )
-    )
     rules = level_rules(
         {
+            "Target 2.618": row["target"],
             "Yesterday high": row["prev_high"],
             "Yesterday low": row["prev_low"],
             "Yesterday close": row["prev_close"],
-        },
-        "y",
+        }
     )
-    return alt.layer(line, rules).resolve_scale(color="independent").properties(height=380)
+    return alt.layer(*candles(data, "time"), rules).resolve_scale(color="independent").properties(height=460)
 
 
 def day_section(source, tickers, settings):
@@ -172,9 +232,7 @@ def day_section(source, tickers, settings):
         progress.progress(position / len(tickers), text=f"Loaded {ticker}")
     progress.empty()
 
-    if problems:
-        with st.expander(f"{len(problems)} data problem(s)"):
-            st.write("\n".join(f"- {problem}" for problem in problems))
+    show_problems(problems)
     if not results:
         st.error("No ticker could be loaded.")
         return
@@ -205,9 +263,20 @@ def day_section(source, tickers, settings):
         ]
     )
 
-    left, right = st.columns(2)
+    metric_row(
+        [
+            ("Stocks scanned", len(table)),
+            ("Signals", int(table["Signal"].sum())),
+            ("Ready to break out", int(table["Breakout ready"].sum())),
+            ("Signal and ready", int((table["Signal"] & table["Breakout ready"]).sum())),
+        ]
+    )
+
+    st.subheader("Signals")
+    left, middle, right = st.columns(3)
     only_signal = left.checkbox("Only stocks with a signal")
-    only_ready = right.checkbox("Only stocks ready to break out")
+    only_ready = middle.checkbox("Only stocks ready to break out")
+    all_columns = right.toggle("Show all columns")
     shown = table
     if only_signal:
         shown = shown[shown["Signal"]]
@@ -217,13 +286,17 @@ def day_section(source, tickers, settings):
 
     ready = shown[shown["Breakout ready"] & shown["Signal"]]["Ticker"].tolist()
     if ready:
-        st.warning("Ready for breakout: " + ", ".join(ready))
+        st.success("Ready for breakout: " + ", ".join(ready), icon=":material/bolt:")
 
-    st.subheader(f"{len(shown)} of {len(table)} stocks match")
+    st.caption(f"{len(shown)} of {len(table)} stocks match")
     st.dataframe(
-        shown,
+        shown.style.map(color_sign, subset=["Gap (%)", "To target (%)"]),
         hide_index=True,
         width="stretch",
+        column_order=None if all_columns else [
+            "Ticker", "Signal", "Breakout ready", "Direction", "Last", "Target 2.618",
+            "To target (%)", "Gap (%)", "Range since open (%)", "Candles",
+        ],
         column_config={
             name: st.column_config.NumberColumn(format="%.2f")
             for name in (
@@ -235,16 +308,26 @@ def day_section(source, tickers, settings):
     if shown.empty:
         return
 
-    st.divider()
-    selected = st.selectbox("Stock detail", shown["Ticker"].tolist())
+    st.subheader("Stock detail")
+    left, right = st.columns([1, 3], vertical_alignment="bottom")
+    selected = left.selectbox("Stock", shown["Ticker"].tolist())
+    view = right.segmented_control(
+        "Chart", ["Signal levels", "TradingView"], default="Signal levels", required=True
+    )
     row = results[selected]
-    first, second, third, fourth = st.columns(4)
-    first.metric("Direction", row["direction"] or "flat")
-    second.metric("Target 2.618", "n/a" if row["target"] is None else f"{row['target']:.2f}")
-    third.metric("Gap from yesterday's close", f"{row['gap_pct']:+.2f}%")
-    fourth.metric("Range since open", f"{row['band_pct']:.2f}%", f"{row['candles']} candles", delta_color="off")
-    st.altair_chart(intraday_chart(sessions[selected], row), width="stretch")
-    tradingview_chart(selected, "1")
+    metric_row(
+        [
+            ("Last", price_text(row["last"])),
+            ("Direction", (row["direction"] or "flat").capitalize()),
+            ("Target 2.618", price_text(row["target"])),
+            ("Gap from yesterday's close", f"{row['gap_pct']:+.2f}%"),
+            (f"Range over {row['candles']} candles", f"{row['band_pct']:.2f}%"),
+        ]
+    )
+    if view == "TradingView":
+        tradingview_chart(selected, "1")
+    else:
+        st.altair_chart(intraday_chart(sessions[selected], row), width="stretch")
 
 
 @st.cache_data(ttl=3600, show_spinner=False)
@@ -288,9 +371,7 @@ def backtest_section(source, tickers, setup, settings, days, cost_pct):
         progress.progress(position / len(tickers), text=f"Tested {ticker}")
     progress.empty()
 
-    if problems:
-        with st.expander(f"{len(problems)} data problem(s)"):
-            st.write("\n".join(f"- {problem}" for problem in problems))
+    show_problems(problems)
     if not periods:
         st.error("No ticker could be tested.")
         return
@@ -306,26 +387,34 @@ def backtest_section(source, tickers, setup, settings, days, cost_pct):
     def show(value, pattern):
         return "n/a" if value is None else pattern.format(value)
 
-    top, bottom = st.columns(4), st.columns(4)
-    top[0].metric("Closed trades", stats["trades"])
-    top[1].metric("Win rate", show(stats["win_rate"], "{:.0f}%"))
-    top[2].metric("Average return", show(stats["average"], "{:+.2f}%"))
-    top[3].metric("Average R", show(stats["average_r"], "{:+.2f}"))
-    bottom[0].metric("Sum of returns", show(stats["total"], "{:+.2f}%"))
-    bottom[1].metric("Profit factor", show(stats["profit_factor"], "{:.2f}"))
-    bottom[2].metric("Largest drawdown", show(stats["drawdown"], "{:.2f} pts"))
-    bottom[3].metric("Still open", stats["open"])
+    metric_row(
+        [
+            ("Closed trades", stats["trades"]),
+            ("Win rate", show(stats["win_rate"], "{:.0f}%")),
+            ("Average return", show(stats["average"], "{:+.2f}%")),
+            ("Average R", show(stats["average_r"], "{:+.2f}")),
+        ]
+    )
+    metric_row(
+        [
+            ("Sum of returns", show(stats["total"], "{:+.2f}%")),
+            ("Profit factor", show(stats["profit_factor"], "{:.2f}")),
+            ("Largest drawdown", show(stats["drawdown"], "{:.2f} pts")),
+            ("Still open", stats["open"]),
+        ]
+    )
     if stats["trades"] < 30:
         st.warning("Fewer than 30 closed trades: too few to judge whether the setup works.")
 
     closed = table[table["reason"] != "open"].sort_values("exit_time")
     if not closed.empty:
+        st.subheader("Cumulative return")
         curve = pd.DataFrame(
             {"time": closed["exit_time"], "total": closed["return_pct"].astype(float).cumsum()}
         )
         st.altair_chart(
             alt.Chart(curve)
-            .mark_line(point=True, color="#4c78a8")
+            .mark_line(point=alt.OverlayMarkDef(color=ACCENT), color=ACCENT)
             .encode(
                 x=alt.X("time:T", title=None),
                 y=alt.Y("total:Q", title="Sum of returns (%)"),
@@ -341,60 +430,67 @@ def backtest_section(source, tickers, setup, settings, days, cost_pct):
         "reason": "Exit reason", "return_pct": "Return (%)", "r_multiple": "R",
     }
     shown = table.sort_values("entry_time", ascending=False).rename(columns=names)
+    st.subheader("Trades")
+    time_format = "YYYY-MM-DD HH:mm" if setup == "Day trade" else "YYYY-MM-DD"
     st.dataframe(
-        shown,
+        shown.style.map(color_sign, subset=["Return (%)", "R"]),
         hide_index=True,
         width="stretch",
         column_config={
-            name: st.column_config.NumberColumn(format="%.2f")
-            for name in ("Entry", "Stop", "Target", "Exit", "Return (%)", "R")
+            **{
+                name: st.column_config.NumberColumn(format="%.2f")
+                for name in ("Entry", "Stop", "Target", "Exit", "Return (%)", "R")
+            },
+            **{
+                name: st.column_config.DatetimeColumn(format=time_format)
+                for name in ("Entry time", "Exit time")
+            },
         },
     )
-    st.download_button("Download trades (CSV)", shown.to_csv(index=False), "backtest.csv", "text/csv")
+    st.download_button("Download trades (CSV)", shown.to_csv(index=False), "backtest.csv", "text/csv", icon=":material/download:")
     st.caption("Past results do not predict future ones. Returns use equal-sized trades, not compounded.")
+    st.subheader("TradingView chart")
     tradingview_chart(
-        st.selectbox("Chart", sorted(table["ticker"].unique())), "1" if setup == "Day trade" else "D"
+        st.selectbox("Stock", sorted(table["ticker"].unique())), "1" if setup == "Day trade" else "D"
     )
 
 
 with st.sidebar:
-    st.header("Scan")
+    st.header("Trade signals")
     mode = st.radio("Section", ["Swing trade", "Day trade", "Backtest"])
     backtesting = mode == "Backtest"
     setup = st.radio("Setup to test", ["Swing trade", "Day trade"]) if backtesting else mode
     with st.form("scan"):
         source = st.selectbox("Data source", list(PROVIDERS), key="source")
         ticker_text = st.text_area("Tickers", DEFAULT_TICKERS, height=100, key="tickers")
-        if setup == "Swing trade":
-            if not backtesting:
-                max_days = st.slider("Option expiries within (days)", 7, 120, 45)
-            st.subheader("Chart rules")
-            lookback = st.slider("Lookback (trading days)", 40, 250, 120)
-            reversal_pct = st.slider("Swing size (%)", 2.0, 15.0, 5.0, 0.5)
-            tolerance_pct = st.slider("Level tolerance (%)", 0.5, 5.0, 2.0, 0.5)
-            tests = st.slider("Break-through attempts", 1, 8, (3, 5))
-            washes = st.slider("Bottom washes", 1, 8, (3, 4))
-            option_rules = {}
-            if not backtesting:
-                st.subheader("Options rules")
-                option_rules["dex_ratio_min"] = st.slider("Minimum delta ratio", 0.0, 1.0, 0.3, 0.05)
-                option_rules["flip_warn_pct"] = st.slider(
-                    "Gamma-zero warning distance (%)", 0.5, 10.0, 3.0, 0.5
-                )
-        else:
-            st.subheader("Day-trade rules")
-            max_gap_pct = st.slider("Maximum open gap from yesterday's close (%)", 0.1, 5.0, 1.0, 0.1)
-            min_candles = st.slider("Candles before breakout alert (2-minute)", 10, 120, 40)
-            max_band_pct = st.slider("Maximum range since the open (%)", 0.2, 5.0, 1.5, 0.1)
         if backtesting:
-            st.subheader("Backtest")
             if setup == "Day trade":
                 history_days = st.slider("History (calendar days)", 10, 365, 59)
                 st.caption("Yahoo has at most 59 days of 2-minute candles, Tradier about 19.")
             else:
                 history_days = 365 * st.slider("History (years)", 1, 10, 5)
             cost_pct = st.number_input("Cost per round trip (%)", 0.0, 2.0, 0.05, 0.01)
-        st.form_submit_button("Run backtest" if backtesting else "Scan", type="primary")
+        if setup == "Swing trade":
+            with st.expander("Chart rules"):
+                lookback = st.slider("Lookback (trading days)", 40, 250, 120)
+                reversal_pct = st.slider("Swing size (%)", 2.0, 15.0, 5.0, 0.5)
+                tolerance_pct = st.slider("Level tolerance (%)", 0.5, 5.0, 2.0, 0.5)
+                tests = st.slider("Break-through attempts", 1, 8, (3, 5))
+                washes = st.slider("Bottom washes", 1, 8, (3, 4))
+            option_rules = {}
+            if not backtesting:
+                with st.expander("Options rules"):
+                    max_days = st.slider("Option expiries within (days)", 7, 120, 45)
+                    option_rules["dex_ratio_min"] = st.slider("Minimum delta ratio", 0.0, 1.0, 0.3, 0.05)
+                    option_rules["flip_warn_pct"] = st.slider(
+                        "Gamma-zero warning distance (%)", 0.5, 10.0, 3.0, 0.5
+                    )
+        else:
+            with st.expander("Day-trade rules"):
+                max_gap_pct = st.slider("Maximum open gap from yesterday's close (%)", 0.1, 5.0, 1.0, 0.1)
+                min_candles = st.slider("Candles before breakout alert (2-minute)", 10, 120, 40)
+                max_band_pct = st.slider("Maximum range since the open (%)", 0.2, 5.0, 1.5, 0.1)
+        st.form_submit_button("Run backtest" if backtesting else "Scan", type="primary", width="stretch")
 
 tickers = parse_tickers(ticker_text)
 if not tickers:
@@ -424,7 +520,7 @@ if backtesting:
     backtest_section(source, tickers, setup, settings, history_days, cost_pct)
     st.stop()
 
-st.title("Swing signal screener")
+st.title("Swing-trade signals")
 st.caption(
     f"Source: {source}. Signals are rule checks on delayed data, not trade recommendations."
 )
@@ -445,9 +541,7 @@ for position, ticker in enumerate(tickers, start=1):
     progress.progress(position / len(tickers), text=f"Loaded {ticker}")
 progress.empty()
 
-if problems:
-    with st.expander(f"{len(problems)} data problem(s)"):
-        st.write("\n".join(f"- {problem}" for problem in problems))
+show_problems(problems)
 if not results:
     st.error("No ticker could be loaded.")
     st.stop()
@@ -481,10 +575,21 @@ table = pd.DataFrame(
     ]
 )
 
-left, middle, right = st.columns(3)
+metric_row(
+    [
+        ("Stocks scanned", len(table)),
+        ("All rules passed", int((table["Score"] == len(RULES)).sum())),
+        ("Broke out", int(table["Broke out"].sum())),
+        ("Squeeze risk", int((table["Squeeze risk"] == True).sum())),  # noqa: E712 - may hold None
+    ]
+)
+
+st.subheader("Signals")
+left, middle, right, last = st.columns(4, vertical_alignment="center")
 min_score = left.slider("Minimum rules passed", 0, len(RULES), 0)
 only_breakout = middle.checkbox("Only stocks that broke out")
 hide_squeeze = right.checkbox("Hide gamma squeeze risk")
+all_columns = last.toggle("Show all columns")
 
 shown = table[table["Score"] >= min_score]
 if only_breakout:
@@ -493,11 +598,15 @@ if hide_squeeze:
     shown = shown[shown["Squeeze risk"] != True]  # noqa: E712 - keeps rows without options data
 shown = shown.sort_values(["Score", "Ticker"], ascending=[False, True])
 
-st.subheader(f"{len(shown)} of {len(table)} stocks match")
+st.caption(f"{len(shown)} of {len(table)} stocks match")
 st.dataframe(
     shown,
     hide_index=True,
     width="stretch",
+    column_order=None if all_columns else [
+        "Ticker", "Score", "Close", "Resistance", "Broke out", "Fib 1.618", "Fib 2.618",
+        "Call wall", "Delta ratio", "Gamma zero", "Squeeze risk",
+    ],
     column_config={
         "Score": st.column_config.ProgressColumn("Rules passed", min_value=0, max_value=len(RULES), format="%d"),
         **{
@@ -513,15 +622,30 @@ st.dataframe(
 if shown.empty:
     st.stop()
 
-st.divider()
-selected = st.selectbox("Stock detail", shown["Ticker"].tolist())
+st.subheader("Stock detail")
+left, right = st.columns([1, 3], vertical_alignment="bottom")
+selected = left.selectbox("Stock", shown["Ticker"].tolist())
+view = right.segmented_control(
+    "Chart", ["Signal levels", "TradingView", "Options exposure"], default="Signal levels", required=True
+)
 row = results[selected]
 prices, chain = loaded[selected]
 
-st.altair_chart(price_chart(prices, row, settings.lookback), width="stretch")
-tradingview_chart(selected, "D")
-
-if chain is None or chain.empty:
+metric_row(
+    [
+        ("Close", price_text(row["close"])),
+        ("Resistance", price_text(row["resistance"])),
+        ("Fib 1.618", price_text(row["fib_1618"])),
+        ("Fib 2.618", price_text(row["fib_2618"])),
+        ("Gamma zero", price_text(row["gamma_flip"])),
+    ]
+)
+st.markdown(" ".join(rule_badge(name, row, chain) for name in RULES))
+if view == "Signal levels":
+    st.altair_chart(price_chart(prices, row, settings.lookback), width="stretch")
+elif view == "TradingView":
+    tradingview_chart(selected, "D")
+elif chain is None or chain.empty:
     st.info("No options data for this stock, so the exposure charts are unavailable.")
 else:
     by_strike = options.exposure_by_strike(chain, row["close"])

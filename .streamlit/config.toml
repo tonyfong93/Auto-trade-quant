@@ -1,0 +1,17 @@
+[theme]
+base = "dark"
+primaryColor = "#2f81f7"
+backgroundColor = "#0e1117"
+secondaryBackgroundColor = "#161b22"
+textColor = "#e6edf3"
+greenColor = "#26a69a"
+redColor = "#ef5350"
+borderColor = "#2a313c"
+baseRadius = "6px"
+baseFontSize = 14
+metricValueFontSize = "1.5rem"
+headingFontSizes = ["1.75rem", "1.35rem", "1.1rem"]
+showWidgetBorder = true
+
+[theme.sidebar]
+backgroundColor = "#11161d"

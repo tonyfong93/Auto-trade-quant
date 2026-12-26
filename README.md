@@ -49,7 +49,10 @@ Data sources:
 The **Section** switch at the top of the sidebar chooses between the swing
 screener, the day-trade signals and the backtest.
 
-**Stock detail** also embeds a TradingView chart (daily for swing, 1-minute for
+The rule settings are in the folded groups in the sidebar. Colors are set in
+`.streamlit/config.toml`.
+
+**Stock detail** can switch to a TradingView chart (daily for swing, 1-minute for
 day trade). It loads from TradingView in your browser with TradingView's own
 data, so prices can differ from the scan. The signal levels appear only on the
 dashboard's own chart.
@@ -89,7 +92,8 @@ Shown but not scored:
 - **Squeeze risk** (rule 5): price is within the warning distance of the
   gamma-zero level, or net gamma is negative. **Gamma zero** is the price where
   net gamma exposure changes sign, with open interest and volatility held fixed.
-- **Delta and gamma exposure by strike** (rule 6): charts under **Stock detail**.
+- **Delta and gamma exposure by strike** (rule 6): choose
+  **Options exposure** under **Stock detail**.
 
 Exposure is computed from open interest with Black-Scholes greeks, counting
 calls as positive and puts as negative. It does not know who is long or short
