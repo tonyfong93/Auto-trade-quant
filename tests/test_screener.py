@@ -378,8 +378,11 @@ class DayTradeTest(unittest.TestCase):
         narrow = [100.5 + 0.2 * (i % 2) for i in range(40)]
         wide = narrow[:-1] + [103.0]
 
-        self.assertTrue(evaluate_day(self.previous, self.today(narrow))["breakout_ready"])
-        self.assertFalse(evaluate_day(self.previous, self.today(narrow[:39]))["breakout_ready"])
+        wait = DaySettings(min_candles=40)
+
+        self.assertTrue(evaluate_day(self.previous, self.today(narrow), wait)["breakout_ready"])
+        self.assertFalse(evaluate_day(self.previous, self.today(narrow[:39]), wait)["breakout_ready"])
+        self.assertTrue(evaluate_day(self.previous, self.today(narrow[:1]))["breakout_ready"])
         self.assertFalse(evaluate_day(self.previous, self.today(wide))["breakout_ready"])
         self.assertTrue(
             evaluate_day(self.previous, self.today(wide), DaySettings(max_band_pct=3))["breakout_ready"]

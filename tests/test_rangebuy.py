@@ -50,6 +50,13 @@ class RangeBuyTest(unittest.TestCase):
         self.assertEqual(trade["reason"], "stop")
         self.assertAlmostEqual(trade["exit"], 102)
 
+    def test_default_buys_as_soon_as_the_third_touch_is_in(self):
+        closes = [100, 110, 104, 104, 109.5, 104, 104, 109.2, 107, 108]
+        setup = find_range_buy(day(closes), DaySettings())
+
+        self.assertEqual((setup["fill"], setup["high_touches"]), (8, 3))
+        self.assertAlmostEqual(setup["fill_price"], 107.86)
+
     def test_closes_before_the_market_does(self):
         trade = self.trade(HIGH_TESTS + [107, 108.5, 120])
         self.assertEqual((trade["reason"], trade["exit"]), ("day end", 108.5))

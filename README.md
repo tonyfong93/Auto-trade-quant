@@ -72,11 +72,11 @@ Uses 2-minute candles from the regular session (09:30-16:00 New York time).
 | ---- | ----- | ------ |
 | 1 | Target | Open above yesterday's close: target is yesterday's low + 2.618 x yesterday's range. Open below: yesterday's high - 2.618 x the range. No signal if the open is already at or beyond the target |
 | 2 | Gap | No signal if the open is more than 1% from yesterday's close |
-| 3 | Breakout ready | At least 40 candles since the open, and today's high-to-low range is at most 1.5% of the open |
+| 3 | Breakout ready | Today's high-to-low range is at most 1.5% of the open, counted from the first candle |
 
 **Signal** means rules 1 and 2 both allow a trade. **Breakout ready** is
-reported separately, and stocks with both are listed in a banner. The 1%, 40
-and 1.5% values are sidebar settings. Intraday data is cached for one minute;
+reported separately, and stocks with both are listed in a banner. The 1% and
+1.5% values are sidebar settings, and so is an optional wait after the open. Intraday data is cached for one minute;
 press **Scan** to refresh.
 
 **0.786 buy setup** is a separate buy-only setup, listed in its own table. It
@@ -84,14 +84,14 @@ ignores the gap. Levels run from today's low (0) to today's high (1):
 
 | Step | Rule |
 | ---- | ---- |
-| Ready | At least 40 candles since the open, and today's high or low touched at least 3 times |
+| Ready | Today's high or low touched at least 3 times, counted from the first candle |
 | Buy point | Fib 0.786, reached from above or below |
 | Target | Fib 1.618 |
 | Stop | Fib 0.2 |
 
 A touch is a visit within 10% of today's range from the high or low; price must
 move 25% of the range away before the next one counts. The touches, distance and
-candles are sidebar settings. Levels move with the range until the buy point is
+optional wait are sidebar settings. Levels move with the range until the buy point is
 reached, then stay fixed.
 
 Close every day trade before the market shuts, whether or not it hit the target.
@@ -130,7 +130,7 @@ Replays a setup on past bars with the rule settings from the sidebar.
 
 | | Swing trade | Day trade |
 | - | ----------- | --------- |
-| Entry signal | First close above resistance with rules 1 and 7 passing | First close outside the narrow range after 40 candles, in the target direction, with rules 1 and 2 passing |
+| Entry signal | First close above resistance with rules 1 and 7 passing | First close outside the narrow range, from the second candle on, in the target direction, with rules 1 and 2 passing |
 | Stop | Last confirmed swing low | Other side of the range |
 | Target | Fib 1.618 | Fib 2.618 |
 | Otherwise | Held until stop or target | Closed at the last candle's open, 2 minutes before the market shuts (15:58, or 12:58 on half days) |

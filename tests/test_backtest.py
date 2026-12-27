@@ -49,7 +49,7 @@ class ExitTest(unittest.TestCase):
 class DayBacktestTest(unittest.TestCase):
     # High 102, low 98, close 100: upward target 108.472, downward 91.528.
     previous = session("2026-12-21", [100, 102, 98, 100])
-    settings = DaySettings()
+    settings = DaySettings(min_candles=40)
 
     def quiet(self, base):
         return [base + 0.2 * (i % 2) for i in range(40)]
@@ -91,6 +91,13 @@ class DayBacktestTest(unittest.TestCase):
         }
         for name, closes in cases.items():
             self.assertIsNone(self.run_day(closes)[1], name)
+
+    def test_breakout_from_the_first_candle_counts_by_default(self):
+        today = session("2026-12-22", [100.5, 101, 101.2, 101.3])
+        trade = backtest_day_session("T", self.previous, today, DaySettings())
+
+        self.assertEqual(trade["entry_time"], today.index[2])
+        self.assertEqual(trade["stop"], 100.5)
 
     def test_session_in_progress_is_left_out(self):
         today = session("2026-12-22", self.quiet(100.5) + [101, 101.2, 101.4])

@@ -615,7 +615,10 @@ with st.sidebar:
         else:
             with st.expander("Day-trade rules"):
                 max_gap_pct = st.slider("Maximum open gap from yesterday's close (%)", 0.1, 5.0, 1.0, 0.1)
-                min_candles = st.slider("Candles before a setup is ready (2-minute)", 10, 120, 40)
+                min_candles = st.slider(
+                    "Candles to wait after the open (2-minute)", 1, 120, 1,
+                    help="1 means no wait: everything counts from the first candle of the day.",
+                )
                 max_band_pct = st.slider("Maximum range since the open (%)", 0.2, 5.0, 1.5, 0.1)
                 min_touches = st.slider("0.786 buy: touches of the day high or low (at least)", 2, 8, 3)
                 touch_zone_pct = st.slider("0.786 buy: touch distance (% of today's range)", 2.0, 20.0, 10.0, 1.0)

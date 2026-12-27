@@ -8,7 +8,7 @@ FIB_TARGET = 2.618
 @dataclass(frozen=True)
 class DaySettings:
     max_gap_pct: float = 1.0
-    min_candles: int = 40
+    min_candles: int = 1
     max_band_pct: float = 1.5
     min_touches: int = 3
     touch_zone_pct: float = 10.0
