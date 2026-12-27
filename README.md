@@ -79,6 +79,21 @@ reported separately, and stocks with both are listed in a banner. The 1%, 40
 and 1.5% values are sidebar settings. Intraday data is cached for one minute;
 press **Scan** to refresh.
 
+**0.786 buy setup** is a separate buy-only setup, listed in its own table. It
+ignores the gap. Levels run from today's low (0) to today's high (1):
+
+| Step | Rule |
+| ---- | ---- |
+| Ready | At least 40 candles since the open, and today's high or low touched at least 3 times |
+| Buy point | Fib 0.786, reached from above or below |
+| Target | Fib 1.618 |
+| Stop | Fib 0.2 |
+
+A touch is a visit within 10% of today's range from the high or low; price must
+move 25% of the range away before the next one counts. The touches, distance and
+candles are sidebar settings. Levels move with the range until the buy point is
+reached, then stay fixed.
+
 Close every day trade before the market shuts, whether or not it hit the target.
 The page shows this reminder; it does not close trades for you.
 
@@ -120,9 +135,13 @@ Replays a setup on past bars with the rule settings from the sidebar.
 | Target | Fib 1.618 | Fib 2.618 |
 | Otherwise | Held until stop or target | Closed at the last candle's open, 2 minutes before the market shuts (15:58, or 12:58 on half days) |
 
-- Entries fill at the next bar's open. If one bar touches both stop and target,
+- The day trade column is the **Range breakout** setup. Choose **0.786 buy** in
+  the sidebar to test that one instead, with the rules listed above. It fills at
+  the buy point, using levels from the candles before it, or at the open if price
+  jumps across it. The entry candle can hit the stop but not the target.
+- Other entries fill at the next bar's open. If one bar touches both stop and target,
   the stop is counted. A bar opening beyond a level fills at its open.
-- Each stock holds one swing trade at a time, or takes one day trade per day.
+- Each stock holds one swing trade at a time, or takes one day trade per setup per day.
 - Swing trades still open at the end are listed but left out of the statistics.
 - Wall attempts and delta (rules 3 and 4) are not tested, because the data
   sources here provide no past open interest.

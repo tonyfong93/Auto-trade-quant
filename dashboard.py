@@ -10,9 +10,16 @@ import pandas as pd
 import streamlit as st
 
 from screener import options
-from screener.backtest import backtest_day, backtest_swing, summarize_trades
+from screener.backtest import (
+    backtest_day,
+    backtest_swing,
+    exit_after_fill,
+    finished_sessions,
+    summarize_trades,
+)
 from screener.data import PROVIDERS
 from screener.daytrade import DaySettings, evaluate_day, since_open_pct, split_sessions
+from screener.rangebuy import find_range_buy
 from screener.signals import RULES, Settings, evaluate
 from screener.style import CSS
 from screener.tradingview import chart_html
@@ -34,6 +41,11 @@ LEVEL_COLORS = {
     "Yesterday high": "#f0b429",
     "Yesterday low": "#ff9f5a",
     "Yesterday close": "#8b949e",
+    "Buy 0.786": "#58a6ff",
+    "Target 1.618": "#26a69a",
+    "Stop 0.2": "#ef5350",
+    "Day high": "#f0b429",
+    "Day low": "#ff9f5a",
 }
 
 PINNED = st.column_config.TextColumn(pinned=True)
@@ -218,6 +230,76 @@ def load_intraday(source, ticker):
     return PROVIDERS[source].intraday(ticker)
 
 
+def range_status(today, setup):
+    """Say in words where the 0.786 buy setup stands."""
+    ended = bool(finished_sessions(today))
+    if setup["fill"] is None:
+        if not setup["ready"]:
+            return "Not ready"
+        return "No entry today" if ended else "Wait for buy point"
+    if setup["fill"] < len(today) - 1:
+        reason = exit_after_fill(today, setup["fill"], setup["stop"], setup["target"])[2]
+        if reason != "end":
+            return "Target hit" if reason == "target" else "Stop hit"
+    return "Closed at day end" if ended else "Buy point reached"
+
+
+def range_buy_table(setups, sessions, results):
+    st.subheader("0.786 buy setup", divider="gray")
+    st.caption(
+        "Any gap size. Today's high or low was tested repeatedly: buy at Fib 0.786 of today's "
+        "range, target 1.618, stop 0.2. Levels move with the range until the buy point is reached."
+    )
+    table = pd.DataFrame(
+        [
+            {
+                "Ticker": ticker,
+                "Status": range_status(sessions[ticker], setup),
+                "High touches": setup["high_touches"],
+                "Low touches": setup["low_touches"],
+                "Last": results[ticker]["last"],
+                "Buy 0.786": setup["buy"],
+                "Target 1.618": setup["target"],
+                "Stop 0.2": setup["stop"],
+                "Day high": setup["day_high"],
+                "Day low": setup["day_low"],
+            }
+            for ticker, setup in setups.items()
+        ]
+    )
+    waiting = table[table["Status"] == "Wait for buy point"]["Ticker"].tolist()
+    reached = table[table["Status"] == "Buy point reached"]["Ticker"].tolist()
+    if waiting:
+        st.success("Ready, wait for the 0.786 buy point: " + ", ".join(waiting), icon=":material/notifications:")
+    if reached:
+        st.success("Buy point reached: " + ", ".join(reached), icon=":material/bolt:")
+    table["idle"] = table["Status"] == "Not ready"
+    st.dataframe(
+        table.sort_values(["idle", "Ticker"]).drop(columns="idle"),
+        hide_index=True,
+        width="stretch",
+        column_config={"Ticker": PINNED} | {
+            name: st.column_config.NumberColumn(format="%.2f")
+            for name in ("Last", "Buy 0.786", "Target 1.618", "Stop 0.2", "Day high", "Day low")
+        },
+    )
+
+
+def range_chart(today, setup):
+    data = today.reset_index()
+    data.columns = ["time"] + list(data.columns[1:])
+    rules = level_rules(
+        {
+            "Target 1.618": setup["target"],
+            "Day high": setup["day_high"],
+            "Buy 0.786": setup["buy"],
+            "Stop 0.2": setup["stop"],
+            "Day low": setup["day_low"],
+        }
+    )
+    return alt.layer(*candles(data, "time"), rules).resolve_scale(color="independent").properties(height=460)
+
+
 def intraday_chart(today, row):
     data = today.reset_index()
     data.columns = ["time"] + list(data.columns[1:])
@@ -239,12 +321,13 @@ def day_section(source, tickers, settings):
         "Signals are rule checks on delayed data, not trade recommendations."
     )
 
-    results, sessions, problems = {}, {}, []
+    results, setups, sessions, problems = {}, {}, {}, []
     progress = st.progress(0.0, text="Loading data")
     for position, ticker in enumerate(tickers, start=1):
         try:
             previous, today = split_sessions(load_intraday(source, ticker))
             results[ticker] = evaluate_day(previous, today, settings)
+            setups[ticker] = find_range_buy(today, settings)
             sessions[ticker] = today
         except Exception as error:
             problems.append(f"{ticker}: {error}")
@@ -332,40 +415,46 @@ def day_section(source, tickers, settings):
             )
         } | {"Since open (%)": SINCE_OPEN},
     )
-    if shown.empty:
-        return
+    range_buy_table(setups, sessions, results)
 
     st.subheader("Stock detail", divider="gray")
     left, right = st.columns([1, 3], vertical_alignment="bottom")
-    selected = left.selectbox("Stock", shown["Ticker"].tolist())
+    selected = left.selectbox("Stock", shown["Ticker"].tolist() + sorted(set(results) - set(shown["Ticker"])))
     view = right.segmented_control(
-        "Chart", ["Signal levels", "TradingView"], default="Signal levels", required=True
+        "Chart", ["Signal levels", "0.786 buy", "TradingView"], default="Signal levels", required=True
     )
-    row = results[selected]
-    metric_row(
-        "day_detail",
-        [
-            ("Last", price_text(row["last"])),
-            ("Since open", f"{row['since_open_pct']:+.2f}%"),
+    row, setup = results[selected], setups[selected]
+    cards = [("Last", price_text(row["last"])), ("Since open", f"{row['since_open_pct']:+.2f}%")]
+    if view == "0.786 buy":
+        cards += [
+            ("Status", range_status(sessions[selected], setup)),
+            ("Buy 0.786", price_text(setup["buy"])),
+            ("Target 1.618", price_text(setup["target"])),
+            ("Stop 0.2", price_text(setup["stop"])),
+        ]
+    else:
+        cards += [
             ("Direction", (row["direction"] or "flat").capitalize()),
             ("Target 2.618", price_text(row["target"])),
-            ("Gap from yesterday's close", f"{row['gap_pct']:+.2f}%"),
+            ("Gap at open", f"{row['gap_pct']:+.2f}%"),
             (f"Range over {row['candles']} candles", f"{row['band_pct']:.2f}%"),
         ]
-    )
+    metric_row("day_detail", cards)
     if view == "TradingView":
         tradingview_chart(selected, "1")
+    elif view == "0.786 buy":
+        st.altair_chart(range_chart(sessions[selected], setup), width="stretch")
     else:
         st.altair_chart(intraday_chart(sessions[selected], row), width="stretch")
 
 
 @st.cache_data(ttl=3600, show_spinner=False)
-def run_backtest(source, ticker, setup, settings, days, cost_pct):
+def run_backtest(source, ticker, setup, settings, days, cost_pct, range_buy):
     """Return (trades, first bar, last bar) for one ticker."""
     provider = PROVIDERS[source]
     if setup == "Day trade":
         bars = provider.intraday(ticker, days)
-        return backtest_day(ticker, bars, settings, cost_pct), bars.index[0], bars.index[-1]
+        return backtest_day(ticker, bars, settings, cost_pct, range_buy=range_buy), bars.index[0], bars.index[-1]
     prices = provider.prices(ticker, days)
     if len(prices) <= settings.lookback + 1:
         raise ValueError("not enough price history for this lookback")
@@ -373,9 +462,15 @@ def run_backtest(source, ticker, setup, settings, days, cost_pct):
     return trades, prices.index[settings.lookback], prices.index[-1]
 
 
-def backtest_section(source, tickers, setup, settings, days, cost_pct):
+def backtest_section(source, tickers, setup, settings, days, cost_pct, range_buy=False):
     st.title(f"Backtest: {setup.lower()}")
-    if setup == "Day trade":
+    if range_buy:
+        st.caption(
+            f"Source: {source}. Buy at Fib 0.786 of the day's range after repeated tests of the day "
+            "high or low, whatever the gap. Stop: Fib 0.2. Target: Fib 1.618. "
+            "Trades that hit neither close 2 minutes before the market shuts."
+        )
+    elif setup == "Day trade":
         st.caption(
             f"Source: {source}. Entry: next 2-minute open after a close outside the narrow range, "
             "in the target direction. Stop: other side of the range. Target: Fib 2.618. "
@@ -392,7 +487,9 @@ def backtest_section(source, tickers, setup, settings, days, cost_pct):
     progress = st.progress(0.0, text="Running backtest")
     for position, ticker in enumerate(tickers, start=1):
         try:
-            found, first, last = run_backtest(source, ticker, setup, settings, days, cost_pct)
+            found, first, last = run_backtest(
+                source, ticker, setup, settings, days, cost_pct, range_buy
+            )
             trades.extend(found)
             periods.append((first, last))
         except Exception as error:
@@ -487,6 +584,9 @@ with st.sidebar:
     mode = st.radio("Section", ["Swing trade", "Day trade", "Backtest"])
     backtesting = mode == "Backtest"
     setup = st.radio("Setup to test", ["Swing trade", "Day trade"]) if backtesting else mode
+    range_buy = False
+    if backtesting and setup == "Day trade":
+        range_buy = st.radio("Day-trade setup", ["Range breakout", "0.786 buy"]) == "0.786 buy"
     with st.form("scan"):
         source = st.selectbox("Data source", list(PROVIDERS), key="source")
         ticker_text = st.text_area("Tickers", DEFAULT_TICKERS, height=100, key="tickers")
@@ -515,8 +615,10 @@ with st.sidebar:
         else:
             with st.expander("Day-trade rules"):
                 max_gap_pct = st.slider("Maximum open gap from yesterday's close (%)", 0.1, 5.0, 1.0, 0.1)
-                min_candles = st.slider("Candles before breakout alert (2-minute)", 10, 120, 40)
+                min_candles = st.slider("Candles before a setup is ready (2-minute)", 10, 120, 40)
                 max_band_pct = st.slider("Maximum range since the open (%)", 0.2, 5.0, 1.5, 0.1)
+                min_touches = st.slider("0.786 buy: touches of the day high or low (at least)", 2, 8, 3)
+                touch_zone_pct = st.slider("0.786 buy: touch distance (% of today's range)", 2.0, 20.0, 10.0, 1.0)
         st.form_submit_button("Run backtest" if backtesting else "Scan", type="primary", width="stretch")
 
 tickers = parse_tickers(ticker_text)
@@ -525,9 +627,9 @@ if not tickers:
     st.stop()
 
 if setup == "Day trade":
-    day_settings = DaySettings(max_gap_pct, min_candles, max_band_pct)
+    day_settings = DaySettings(max_gap_pct, min_candles, max_band_pct, min_touches, touch_zone_pct)
     if backtesting:
-        backtest_section(source, tickers, setup, day_settings, history_days, cost_pct)
+        backtest_section(source, tickers, setup, day_settings, history_days, cost_pct, range_buy)
     else:
         day_section(source, tickers, day_settings)
     st.stop()

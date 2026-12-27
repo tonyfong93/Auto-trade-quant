@@ -12,6 +12,7 @@ from zoneinfo import ZoneInfo
 import pandas as pd
 
 from .daytrade import evaluate_day
+from .rangebuy import find_range_buy
 from .signals import evaluate
 
 TRADE_COLUMNS = [
@@ -37,13 +38,30 @@ def simulate_exit(bars, start, side, stop, target):
     return len(bars) - 1, float(bars["Close"].iloc[-1]), "end"
 
 
+def exit_after_fill(bars, fill, stop, target):
+    """Exit of a long filled inside bar fill, as (position, price, reason).
+
+    The order of prices inside that bar is unknown, so it can only count
+    against the trade: its low can hit the stop, its high cannot hit the target.
+    """
+    if float(bars["Low"].iloc[fill]) <= stop:
+        return fill, float(stop), "stop"
+    return simulate_exit(bars, fill + 1, "long", stop, target)
+
+
 def _trade(ticker, bars, start, side, stop, target, cost_pct, end_reason):
     """Open at the start bar's open, or return None if the levels are passed."""
     sign = 1 if side == "long" else -1
     entry = float(bars["Open"].iloc[start])
     if (entry - stop) * sign <= 0 or (target - entry) * sign <= 0:
         return None
-    position, price, reason = simulate_exit(bars, start, side, stop, target)
+    result = simulate_exit(bars, start, side, stop, target)
+    return _record(ticker, bars, start, side, entry, stop, target, result, cost_pct, end_reason)
+
+
+def _record(ticker, bars, start, side, entry, stop, target, result, cost_pct, end_reason):
+    sign = 1 if side == "long" else -1
+    position, price, reason = result
     return_pct = (price - entry) * sign / entry * 100.0 - cost_pct
     risk_pct = abs(entry - stop) / entry * 100.0
     return position, {
@@ -93,6 +111,30 @@ def backtest_swing(ticker, prices, settings, cost_pct=0.0):
     return trades
 
 
+def _without_final_candle(today):
+    """Keep only the last candle's open, so that nothing is held to the close."""
+    tradable = today.astype({name: float for name in ("Open", "High", "Low", "Close")})
+    final = tradable.index[-1]
+    tradable.loc[final, ["High", "Low", "Close"]] = tradable.loc[final, "Open"]
+    return tradable
+
+
+def backtest_range_session(ticker, today, settings, cost_pct=0.0):
+    """Buy Fib 0.786 of the day's range after repeated tests of its high or low.
+
+    Stop: Fib 0.2. Target: Fib 1.618. Otherwise closed before the market shuts.
+    """
+    setup = find_range_buy(today, settings, end=len(today) - 1)
+    if setup["fill"] is None:
+        return None
+    tradable = _without_final_candle(today)
+    fill, stop, target = setup["fill"], setup["stop"], setup["target"]
+    result = exit_after_fill(tradable, fill, stop, target)
+    return _record(
+        ticker, tradable, fill, "long", setup["fill_price"], stop, target, result, cost_pct, "day end"
+    )[1]
+
+
 def backtest_day_session(ticker, previous, today, settings, cost_pct=0.0):
     """Trade the first breakout from the narrow range in the target direction.
 
@@ -107,10 +149,7 @@ def backtest_day_session(ticker, previous, today, settings, cost_pct=0.0):
     highs = today["High"].cummax().to_numpy(dtype=float)
     lows = today["Low"].cummin().to_numpy(dtype=float)
     closes = today["Close"].to_numpy(dtype=float)
-    # Only the last candle's open is tradable, so nothing is held to the close.
-    tradable = today.astype({name: float for name in ("Open", "High", "Low", "Close")})
-    final = tradable.index[-1]
-    tradable.loc[final, ["High", "Low", "Close"]] = tradable.loc[final, "Open"]
+    tradable = _without_final_candle(today)
     for i in range(settings.min_candles, len(today) - 2):
         high, low = highs[i - 1], lows[i - 1]
         if (high - low) / setup["open"] * 100.0 > settings.max_band_pct:
@@ -135,8 +174,12 @@ def finished_sessions(bars, now=None):
     return sessions
 
 
-def backtest_day(ticker, bars, settings, cost_pct=0.0, now=None):
+def backtest_day(ticker, bars, settings, cost_pct=0.0, now=None, range_buy=False):
+    """Replay the 0.786 buy setup if range_buy is set, else the range breakout."""
     sessions = finished_sessions(bars, now)
+    if range_buy:
+        trades = (backtest_range_session(ticker, today, settings, cost_pct) for today in sessions)
+        return [trade for trade in trades if trade]
     trades = (
         backtest_day_session(ticker, previous, today, settings, cost_pct)
         for previous, today in zip(sessions, sessions[1:])

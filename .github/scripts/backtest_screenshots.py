@@ -1,4 +1,4 @@
-"""Run both dashboard backtests with default settings and save the results."""
+"""Run the dashboard backtests with default settings and save the results."""
 
 import os
 import subprocess
@@ -25,13 +25,15 @@ def wait_for_server():
     raise RuntimeError("dashboard did not start")
 
 
-def run_setup(page, setup):
+def run_setup(page, setup, day_setup=None):
     """Save one backtest; return whether it finished without load problems."""
     page.goto(URL)
     sidebar = page.get_by_test_id("stSidebar")
     sidebar.get_by_text("Backtest", exact=True).click()
     setups = sidebar.get_by_role("radiogroup", name="Setup to test")
     setups.get_by_text(setup, exact=True).click()
+    if day_setup:
+        sidebar.get_by_role("radiogroup", name="Day-trade setup").get_by_text(day_setup, exact=True).click()
     page.get_by_role("heading", name=f"Backtest: {setup.lower()}").wait_for(timeout=120_000)
 
     source = sidebar.get_by_test_id("stSelectbox").first
@@ -41,16 +43,17 @@ def run_setup(page, setup):
         sidebar.get_by_role("button", name="Run backtest").click()
 
     main = page.get_by_test_id("stMain")
-    main.get_by_text(f"Source: {SOURCE}").wait_for(timeout=120_000)
+    entry = "Buy at Fib 0.786" if day_setup == "0.786 buy" else "Entry:"
+    main.get_by_text(f"Source: {SOURCE}. {entry}").wait_for(timeout=120_000)
     finished = main.get_by_text("Past results do not predict").or_(
         main.get_by_text("No ticker could be tested")
     ).or_(main.get_by_text("The setup produced no trades"))
     finished.first.wait_for(timeout=400_000)
     page.wait_for_timeout(8_000)
 
-    name = setup.split()[0].lower()
+    name = setup.split()[0].lower() + ("-0786" if day_setup == "0.786 buy" else "")
     page.screenshot(path=OUT / f"{name}.png")
-    print(f"\n===== {setup} =====")
+    print(f"\n===== {setup} {day_setup or ''} =====")
     print(main.inner_text())
     download = main.get_by_role("button", name="Download trades")
     if download.count():
@@ -73,7 +76,11 @@ def main():
         with sync_playwright() as playwright:
             browser = playwright.chromium.launch(channel="chrome")
             page = browser.new_page(viewport={"width": 1440, "height": 2000})
-            results = [run_setup(page, setup) for setup in ("Swing trade", "Day trade")]
+            results = [
+                run_setup(page, "Swing trade"),
+                run_setup(page, "Day trade", "Range breakout"),
+                run_setup(page, "Day trade", "0.786 buy"),
+            ]
             browser.close()
     finally:
         server.terminate()

@@ -10,6 +10,8 @@ class DaySettings:
     max_gap_pct: float = 1.0
     min_candles: int = 40
     max_band_pct: float = 1.5
+    min_touches: int = 3
+    touch_zone_pct: float = 10.0
 
 
 def split_sessions(bars):
