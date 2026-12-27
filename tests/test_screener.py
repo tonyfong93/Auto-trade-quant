@@ -342,6 +342,13 @@ class DayTradeTest(unittest.TestCase):
         self.assertAlmostEqual(row["target"], 102 - 4 * 2.618)
         self.assertTrue(row["signal"])
 
+    def test_since_open_compares_last_price_with_todays_open(self):
+        up = evaluate_day(self.previous, self.today([100.5, 99, 102.51]))
+        down = evaluate_day(self.previous, self.today([100.5, 101, 99.495]))
+
+        self.assertAlmostEqual(up["since_open_pct"], 2.0)
+        self.assertAlmostEqual(down["since_open_pct"], -1.0)
+
     def test_no_signal_when_open_gap_exceeds_limit(self):
         self.assertFalse(evaluate_day(self.previous, self.today([101.5]))["signal"])
         self.assertFalse(evaluate_day(self.previous, self.today([98.5]))["signal"])

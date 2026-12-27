@@ -58,6 +58,11 @@ day trade). It loads from TradingView in your browser with TradingView's own
 data, so prices can differ from the scan. The signal levels appear only on the
 dashboard's own chart.
 
+**Since open (%)** in both signal tables is the price change from the latest
+session's open to its last price, or its close once the market has shut. It is
+filled green for a rise and red for a fall, stronger from 1% and again from 3%.
+It is the stock's move, not the profit of a trade, so a short gains when it is red.
+
 ### Day-trade signals
 
 Uses 2-minute candles from the regular session (09:30-16:00 New York time).
@@ -73,6 +78,9 @@ Uses 2-minute candles from the regular session (09:30-16:00 New York time).
 reported separately, and stocks with both are listed in a banner. The 1%, 40
 and 1.5% values are sidebar settings. Intraday data is cached for one minute;
 press **Scan** to refresh.
+
+Close every day trade before the market shuts, whether or not it hit the target.
+The page shows this reminder; it does not close trades for you.
 
 ### Swing screener
 
@@ -110,7 +118,7 @@ Replays a setup on past bars with the rule settings from the sidebar.
 | Entry signal | First close above resistance with rules 1 and 7 passing | First close outside the narrow range after 40 candles, in the target direction, with rules 1 and 2 passing |
 | Stop | Last confirmed swing low | Other side of the range |
 | Target | Fib 1.618 | Fib 2.618 |
-| Otherwise | Held until stop or target | Closed at the end of the day |
+| Otherwise | Held until stop or target | Closed at the last candle's open, 2 minutes before the market shuts (15:58, or 12:58 on half days) |
 
 - Entries fill at the next bar's open. If one bar touches both stop and target,
   the stop is counted. A bar opening beyond a level fills at its open.

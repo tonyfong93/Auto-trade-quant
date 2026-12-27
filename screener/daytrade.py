@@ -21,6 +21,12 @@ def split_sessions(bars):
     return bars[dates == days[-2]], bars[dates == days[-1]]
 
 
+def since_open_pct(session):
+    """Percent change from one session's open to its latest close."""
+    open_price = float(session["Open"].iloc[0])
+    return (float(session["Close"].iloc[-1]) - open_price) / open_price * 100.0
+
+
 def evaluate_day(previous, today, settings=DaySettings()):
     """Score one ticker for the day-trade setup.
 
@@ -64,6 +70,7 @@ def evaluate_day(previous, today, settings=DaySettings()):
         "prev_close": prev_close,
         "open": open_price,
         "last": last,
+        "since_open_pct": since_open_pct(today),
         "gap_pct": gap_pct,
         "gap_ok": gap_ok,
         "target": target,

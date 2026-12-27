@@ -59,7 +59,7 @@ class DayBacktestTest(unittest.TestCase):
         return today, backtest_day_session("T", self.previous, today, self.settings, cost)
 
     def test_long_enters_after_breakout_and_reaches_target(self):
-        today, trade = self.run_day(self.quiet(100.5) + [101, 101.5, 109], cost=0.1)
+        today, trade = self.run_day(self.quiet(100.5) + [101, 101.5, 109, 109], cost=0.1)
 
         self.assertEqual((trade["side"], trade["reason"]), ("long", "target"))
         self.assertEqual(trade["entry_time"], today.index[41])
@@ -74,9 +74,12 @@ class DayBacktestTest(unittest.TestCase):
         self.assertAlmostEqual(trade["exit"], 99.6)
         self.assertAlmostEqual(trade["r_multiple"], -1)
 
-    def test_unresolved_trade_closes_at_day_end(self):
-        _, trade = self.run_day(self.quiet(100.5) + [101, 101.2, 101.4])
+    def test_unresolved_trade_closes_before_the_market_does(self):
+        # The last candle would hit the target, but the trade is out at its open.
+        today, trade = self.run_day(self.quiet(100.5) + [101, 101.2, 101.4, 109])
+
         self.assertEqual((trade["reason"], trade["exit"]), ("day end", 101.4))
+        self.assertEqual(trade["exit_time"], today.index[-1])
 
     def test_no_trade_without_a_valid_breakout(self):
         cases = {
@@ -84,6 +87,7 @@ class DayBacktestTest(unittest.TestCase):
             "breakout before 40 candles": self.quiet(100.5)[:30] + [102.5] * 20,
             "gap over 1%": self.quiet(101.5) + [102, 102.5, 103],
             "breakout on last bar": self.quiet(100.5) + [101],
+            "entry would be on last bar": self.quiet(100.5) + [101, 101.2],
         }
         for name, closes in cases.items():
             self.assertIsNone(self.run_day(closes)[1], name)

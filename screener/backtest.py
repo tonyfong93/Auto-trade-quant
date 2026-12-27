@@ -96,7 +96,8 @@ def backtest_swing(ticker, prices, settings, cost_pct=0.0):
 def backtest_day_session(ticker, previous, today, settings, cost_pct=0.0):
     """Trade the first breakout from the narrow range in the target direction.
 
-    Stop: the other side of the range. Target: Fib 2.618. Closed at day end.
+    Stop: the other side of the range. Target: Fib 2.618. A trade that reached
+    neither is closed at the last candle's open, before the market shuts.
     """
     if len(today) <= settings.min_candles + 1:
         return None
@@ -106,7 +107,11 @@ def backtest_day_session(ticker, previous, today, settings, cost_pct=0.0):
     highs = today["High"].cummax().to_numpy(dtype=float)
     lows = today["Low"].cummin().to_numpy(dtype=float)
     closes = today["Close"].to_numpy(dtype=float)
-    for i in range(settings.min_candles, len(today) - 1):
+    # Only the last candle's open is tradable, so nothing is held to the close.
+    tradable = today.astype({name: float for name in ("Open", "High", "Low", "Close")})
+    final = tradable.index[-1]
+    tradable.loc[final, ["High", "Low", "Close"]] = tradable.loc[final, "Open"]
+    for i in range(settings.min_candles, len(today) - 2):
         high, low = highs[i - 1], lows[i - 1]
         if (high - low) / setup["open"] * 100.0 > settings.max_band_pct:
             return None
@@ -116,7 +121,7 @@ def backtest_day_session(ticker, previous, today, settings, cost_pct=0.0):
             side, stop = "short", high
         else:
             continue
-        result = _trade(ticker, today, i + 1, side, stop, setup["target"], cost_pct, "day end")
+        result = _trade(ticker, tradable, i + 1, side, stop, setup["target"], cost_pct, "day end")
         return result[1] if result else None
     return None
 

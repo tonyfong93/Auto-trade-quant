@@ -12,7 +12,7 @@ import streamlit as st
 from screener import options
 from screener.backtest import backtest_day, backtest_swing, summarize_trades
 from screener.data import PROVIDERS
-from screener.daytrade import DaySettings, evaluate_day, split_sessions
+from screener.daytrade import DaySettings, evaluate_day, since_open_pct, split_sessions
 from screener.signals import RULES, Settings, evaluate
 from screener.style import CSS
 from screener.tradingview import chart_html
@@ -22,6 +22,8 @@ TICKER_PATTERN = re.compile(r"^[A-Z0-9.\-]{1,10}$")
 MAX_TICKERS = 50
 
 UP, DOWN, ACCENT, MUTED = "#26a69a", "#ef5350", "#2f81f7", "#8b949e"
+UP_FILLS = ("#12403b", "#0f5f57", "#0b7d70")
+DOWN_FILLS = ("#4a2226", "#852a30", "#c62f36")
 LEVEL_COLORS = {
     "Resistance": "#f0b429",
     "Fib 1.618": "#58a6ff",
@@ -35,6 +37,10 @@ LEVEL_COLORS = {
 }
 
 PINNED = st.column_config.TextColumn(pinned=True)
+SINCE_OPEN = st.column_config.NumberColumn(
+    format="%+.2f%%",
+    help="Price change from the latest session's open to its last price, or its close once the market has shut.",
+)
 
 st.set_page_config(
     page_title="Trade signal dashboard", page_icon=":material/candlestick_chart:", layout="wide"
@@ -75,6 +81,15 @@ def color_sign(value):
     if pd.isna(value) or value == 0:
         return ""
     return f"color: {UP if value > 0 else DOWN}"
+
+
+def fill_move(value):
+    """Fill a cell green or red, stronger from 1% and again from 3%."""
+    if pd.isna(value) or round(value, 2) == 0:
+        return ""
+    shades = UP_FILLS if value > 0 else DOWN_FILLS
+    shade = shades[(abs(value) >= 1) + (abs(value) >= 3)]
+    return f"background-color: {shade}; color: #ffffff; font-weight: 600"
 
 
 @st.cache_data(ttl=900, show_spinner=False)
@@ -243,6 +258,11 @@ def day_section(source, tickers, settings):
 
     session_day = max(today.index[-1] for today in sessions.values())
     st.caption(f"Latest candle: {session_day:%Y-%m-%d %H:%M} New York time.")
+    st.info(
+        "Close every day trade by 15:58 New York time (12:58 on half days), "
+        "whether or not it hit the target.",
+        icon=":material/schedule:",
+    )
 
     table = pd.DataFrame(
         [
@@ -252,6 +272,7 @@ def day_section(source, tickers, settings):
                 "Direction": row["direction"] or "flat",
                 "Target 2.618": row["target"],
                 "Last": row["last"],
+                "Since open (%)": row["since_open_pct"],
                 "To target (%)": row["to_target_pct"],
                 "Open": row["open"],
                 "Yesterday close": row["prev_close"],
@@ -295,11 +316,12 @@ def day_section(source, tickers, settings):
 
     st.caption(f"{len(shown)} of {len(table)} stocks match")
     st.dataframe(
-        shown.style.map(color_sign, subset=["Gap (%)", "To target (%)"]),
+        shown.style.map(color_sign, subset=["Gap (%)", "To target (%)"])
+        .map(fill_move, subset=["Since open (%)"]),
         hide_index=True,
         width="stretch",
         column_order=None if all_columns else [
-            "Ticker", "Signal", "Breakout ready", "Direction", "Last", "Target 2.618",
+            "Ticker", "Signal", "Breakout ready", "Direction", "Last", "Since open (%)", "Target 2.618",
             "To target (%)", "Gap (%)", "Range since open (%)", "Candles",
         ],
         column_config={"Ticker": PINNED} | {
@@ -308,7 +330,7 @@ def day_section(source, tickers, settings):
                 "Target 2.618", "Last", "To target (%)", "Open", "Yesterday close", "Gap (%)",
                 "Yesterday high", "Yesterday low", "Range since open (%)",
             )
-        },
+        } | {"Since open (%)": SINCE_OPEN},
     )
     if shown.empty:
         return
@@ -324,6 +346,7 @@ def day_section(source, tickers, settings):
         "day_detail",
         [
             ("Last", price_text(row["last"])),
+            ("Since open", f"{row['since_open_pct']:+.2f}%"),
             ("Direction", (row["direction"] or "flat").capitalize()),
             ("Target 2.618", price_text(row["target"])),
             ("Gap from yesterday's close", f"{row['gap_pct']:+.2f}%"),
@@ -356,7 +379,7 @@ def backtest_section(source, tickers, setup, settings, days, cost_pct):
         st.caption(
             f"Source: {source}. Entry: next 2-minute open after a close outside the narrow range, "
             "in the target direction. Stop: other side of the range. Target: Fib 2.618. "
-            "Open trades close at the end of the day."
+            "Trades that hit neither close at the last candle's open, 2 minutes before the market shuts."
         )
     else:
         st.caption(
@@ -556,6 +579,7 @@ table = pd.DataFrame(
             "Ticker": ticker,
             "Score": row["score"],
             "Close": row["close"],
+            "Since open (%)": since_open_pct(loaded[ticker][0].tail(1)),
             "Resistance": row["resistance"],
             "Attempts": row["resistance_tests"],
             "Broke out": row["breakout"],
@@ -605,15 +629,16 @@ shown = shown.sort_values(["Score", "Ticker"], ascending=[False, True])
 
 st.caption(f"{len(shown)} of {len(table)} stocks match")
 st.dataframe(
-    shown,
+    shown.style.map(fill_move, subset=["Since open (%)"]),
     hide_index=True,
     width="stretch",
     column_order=None if all_columns else [
-        "Ticker", "Score", "Close", "Resistance", "Broke out", "Fib 1.618", "Fib 2.618",
+        "Ticker", "Score", "Close", "Since open (%)", "Resistance", "Broke out", "Fib 1.618", "Fib 2.618",
         "Call wall", "Delta ratio", "Gamma zero", "Squeeze risk",
     ],
     column_config={
         "Ticker": PINNED,
+        "Since open (%)": SINCE_OPEN,
         "Score": st.column_config.ProgressColumn("Rules passed", width=110, min_value=0, max_value=len(RULES), format="%d"),
         **{
             name: st.column_config.NumberColumn(format="%.2f")
