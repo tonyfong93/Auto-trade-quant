@@ -79,19 +79,23 @@ reported separately, and stocks with both are listed in a banner. The 1% and
 1.5% values are sidebar settings, and so is an optional wait after the open. Intraday data is cached for one minute;
 press **Scan** to refresh.
 
-**0.786 buy setup** is a separate buy-only setup, listed in its own table. It
-ignores the gap. Levels run from today's low (0) to today's high (1):
+**0.786 setup** is a separate setup, listed in its own table. It
+ignores the gap. The day high or low that price keeps testing sets the side:
 
-| Step | Rule |
-| ---- | ---- |
-| Ready | Today's high or low touched at least 3 times, counted from the first candle |
-| Buy point | Fib 0.786, reached from above or below |
-| Target | Fib 1.618 |
-| Stop | Fib 0.2 |
+| | Long | Short |
+| - | ---- | ----- |
+| Ready | Day high touched at least 3 times, counted from the first candle | Day low touched at least 3 times, counted from the first candle |
+| Fib levels | From today's low (0) to today's high (1) | Mirrored: from today's high (0) to today's low (1) |
+| Entry | Fib 0.786, reached from above or below | Same |
+| Target | Fib 1.618, above the day high | Fib 1.618, below the day low |
+| Stop | Fib 0.2, near the day low | Fib 0.2, near the day high |
+
+If both edges have enough touches, the one with more sets the side. With equal
+counts there is no trade until one leads.
 
 A touch is a visit within 10% of today's range from the high or low; price must
 move 25% of the range away before the next one counts. The touches, distance and
-optional wait are sidebar settings. Levels move with the range until the buy point is
+optional wait are sidebar settings. Levels move with the range until the entry is
 reached, then stay fixed.
 
 Close every day trade before the market shuts, whether or not it hit the target.
@@ -135,9 +139,9 @@ Replays a setup on past bars with the rule settings from the sidebar.
 | Target | Fib 1.618 | Fib 2.618 |
 | Otherwise | Held until stop or target | Closed at the last candle's open, 2 minutes before the market shuts (15:58, or 12:58 on half days) |
 
-- The day trade column is the **Range breakout** setup. Choose **0.786 buy** in
+- The day trade column is the **Range breakout** setup. Choose **0.786 setup** in
   the sidebar to test that one instead, with the rules listed above. It fills at
-  the buy point, using levels from the candles before it, or at the open if price
+  the entry level, using levels from the candles before it, or at the open if price
   jumps across it. The entry candle can hit the stop but not the target.
 - Other entries fill at the next bar's open. If one bar touches both stop and target,
   the stop is counted. A bar opening beyond a level fills at its open.

@@ -12,7 +12,7 @@ from zoneinfo import ZoneInfo
 import pandas as pd
 
 from .daytrade import evaluate_day
-from .rangebuy import find_range_buy
+from .rangetrade import find_range_trade
 from .signals import evaluate
 
 TRADE_COLUMNS = [
@@ -38,15 +38,19 @@ def simulate_exit(bars, start, side, stop, target):
     return len(bars) - 1, float(bars["Close"].iloc[-1]), "end"
 
 
-def exit_after_fill(bars, fill, stop, target):
-    """Exit of a long filled inside bar fill, as (position, price, reason).
+def exit_after_fill(bars, fill, side, stop, target):
+    """Exit of a trade filled inside bar fill, as (position, price, reason).
 
     The order of prices inside that bar is unknown, so it can only count
-    against the trade: its low can hit the stop, its high cannot hit the target.
+    against the trade: it can hit the stop but not the target.
     """
-    if float(bars["Low"].iloc[fill]) <= stop:
+    if side == "long":
+        stopped = float(bars["Low"].iloc[fill]) <= stop
+    else:
+        stopped = float(bars["High"].iloc[fill]) >= stop
+    if stopped:
         return fill, float(stop), "stop"
-    return simulate_exit(bars, fill + 1, "long", stop, target)
+    return simulate_exit(bars, fill + 1, side, stop, target)
 
 
 def _trade(ticker, bars, start, side, stop, target, cost_pct, end_reason):
@@ -120,18 +124,18 @@ def _without_final_candle(today):
 
 
 def backtest_range_session(ticker, today, settings, cost_pct=0.0):
-    """Buy Fib 0.786 of the day's range after repeated tests of its high or low.
+    """Trade Fib 0.786 of the day's range: long after high tests, short after low tests.
 
     Stop: Fib 0.2. Target: Fib 1.618. Otherwise closed before the market shuts.
     """
-    setup = find_range_buy(today, settings, end=len(today) - 1)
+    setup = find_range_trade(today, settings, end=len(today) - 1)
     if setup["fill"] is None:
         return None
     tradable = _without_final_candle(today)
-    fill, stop, target = setup["fill"], setup["stop"], setup["target"]
-    result = exit_after_fill(tradable, fill, stop, target)
+    fill, side, stop, target = (setup[name] for name in ("fill", "side", "stop", "target"))
+    result = exit_after_fill(tradable, fill, side, stop, target)
     return _record(
-        ticker, tradable, fill, "long", setup["fill_price"], stop, target, result, cost_pct, "day end"
+        ticker, tradable, fill, side, setup["fill_price"], stop, target, result, cost_pct, "day end"
     )[1]
 
 
@@ -174,10 +178,10 @@ def finished_sessions(bars, now=None):
     return sessions
 
 
-def backtest_day(ticker, bars, settings, cost_pct=0.0, now=None, range_buy=False):
-    """Replay the 0.786 buy setup if range_buy is set, else the range breakout."""
+def backtest_day(ticker, bars, settings, cost_pct=0.0, now=None, range_trade=False):
+    """Replay the 0.786 setup if range_trade is set, else the range breakout."""
     sessions = finished_sessions(bars, now)
-    if range_buy:
+    if range_trade:
         trades = (backtest_range_session(ticker, today, settings, cost_pct) for today in sessions)
         return [trade for trade in trades if trade]
     trades = (

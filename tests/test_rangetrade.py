@@ -8,9 +8,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from screener.backtest import backtest_range_session  # noqa: E402
 from screener.daytrade import DaySettings  # noqa: E402
-from screener.rangebuy import find_range_buy  # noqa: E402
+from screener.rangetrade import find_range_trade, range_setup  # noqa: E402
 
-# Range 100-110: buy 107.86, target 116.18, stop 102.
+# Range 100-110. Long: entry 107.86, target 116.18, stop 102.
+# Short: entry 102.14, target 93.82, stop 108.
 HIGH_TESTS = [100, 105, 110, 105, 104, 109.5, 105, 104, 109.2, 109]
 LOW_TESTS = [110, 105, 100, 105, 106, 100.5, 105, 106, 100.8, 101]
 
@@ -29,8 +30,9 @@ def day(closes):
     )
 
 
-class RangeBuyTest(unittest.TestCase):
+class RangeTradeTest(unittest.TestCase):
     settings = DaySettings(min_candles=10)
+    any_length = DaySettings()
 
     def trade(self, closes, **options):
         return backtest_range_session("T", day(closes), self.settings, **options)
@@ -43,16 +45,26 @@ class RangeBuyTest(unittest.TestCase):
             self.assertAlmostEqual(trade[key], level)
         self.assertAlmostEqual(trade["return_pct"], (116.18 / 107.86 - 1) * 100 - 0.1)
 
-    def test_buys_rise_after_low_tests_and_stops(self):
-        trade = self.trade(LOW_TESTS + [105, 108, 101.5, 101])
+    def test_shorts_after_low_tests_with_mirrored_levels(self):
+        trade = self.trade(LOW_TESTS + [103, 98, 93, 93], cost_pct=0.1)
 
-        self.assertAlmostEqual(trade["entry"], 107.86)
+        self.assertEqual((trade["side"], trade["reason"]), ("short", "target"))
+        for key, level in (("entry", 102.14), ("target", 93.82), ("stop", 108)):
+            self.assertAlmostEqual(trade[key], level)
+        self.assertAlmostEqual(trade["return_pct"], (1 - 93.82 / 102.14) * 100 - 0.1)
+
+        trade = self.trade(LOW_TESTS + [103, 109, 109])
         self.assertEqual(trade["reason"], "stop")
-        self.assertAlmostEqual(trade["exit"], 102)
+        self.assertAlmostEqual(trade["exit"], 108)
+
+    def test_edge_with_more_touches_sets_the_side(self):
+        both = [100, 110, 100, 110, 100, 110]
+        for closes, side in ((both, None), (both + [105, 105, 110], "long"), (both + [100], "short")):
+            self.assertEqual(range_setup(closes, closes, self.any_length)["side"], side, closes)
 
     def test_default_buys_as_soon_as_the_third_touch_is_in(self):
         closes = [100, 110, 104, 104, 109.5, 104, 104, 109.2, 107, 108]
-        setup = find_range_buy(day(closes), DaySettings())
+        setup = find_range_trade(day(closes), DaySettings())
 
         self.assertEqual((setup["fill"], setup["high_touches"]), (8, 3))
         self.assertAlmostEqual(setup["fill_price"], 107.86)
@@ -66,19 +78,19 @@ class RangeBuyTest(unittest.TestCase):
             [100, 105, 110, 105, 104, 109.5, 105, 104, 105, 106],
             [100, 105, 110, 109.5, 109.8, 109.4, 109.9, 109.5, 109.8, 109.6],
         ):
-            setup = find_range_buy(day(closes + [107, 108]), self.settings)
-            self.assertFalse(setup["ready"], closes)
+            setup = find_range_trade(day(closes + [107, 108]), self.settings)
+            self.assertIsNone(setup["side"], closes)
             self.assertIsNone(setup["fill"])
 
     def test_later_candles_do_not_change_levels_after_the_fill(self):
-        rise = find_range_buy(day(HIGH_TESTS + [107, 130]), self.settings)
-        fall = find_range_buy(day(HIGH_TESTS + [107, 90]), self.settings)
+        rise = find_range_trade(day(HIGH_TESTS + [107, 130]), self.settings)
+        fall = find_range_trade(day(HIGH_TESTS + [107, 90]), self.settings)
         self.assertEqual(rise, fall)
 
     def test_gap_across_the_buy_point_fills_at_the_open(self):
         today = day(HIGH_TESTS + [107, 107, 107])
         today.iloc[10, :] = [106.5, 107.0, 106.0, 107.0]
-        setup = find_range_buy(today, self.settings)
+        setup = find_range_trade(today, self.settings)
         self.assertEqual((setup["fill"], setup["fill_price"]), (10, 106.5))
 
     def test_entry_candle_can_stop_but_not_reach_the_target(self):
@@ -88,6 +100,12 @@ class RangeBuyTest(unittest.TestCase):
         today.iloc[10, 2] = 101.0
         self.assertEqual(backtest_range_session("T", today, self.settings)["reason"], "stop")
         self.assertIsNone(self.trade(HIGH_TESTS + [107]))
+
+        today = day(LOW_TESTS + [103, 102, 102])
+        today.iloc[10, :] = [101.0, 103.0, 90.0, 102.0]
+        self.assertEqual(backtest_range_session("T", today, self.settings)["reason"], "day end")
+        today.iloc[10, 1] = 109.0
+        self.assertEqual(backtest_range_session("T", today, self.settings)["reason"], "stop")
 
 
 if __name__ == "__main__":

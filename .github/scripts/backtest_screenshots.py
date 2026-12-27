@@ -43,7 +43,7 @@ def run_setup(page, setup, day_setup=None):
         sidebar.get_by_role("button", name="Run backtest").click()
 
     main = page.get_by_test_id("stMain")
-    entry = "Buy at Fib 0.786" if day_setup == "0.786 buy" else "Entry:"
+    entry = "Entry at Fib 0.786" if day_setup == "0.786 setup" else "Entry:"
     main.get_by_text(f"Source: {SOURCE}. {entry}").wait_for(timeout=120_000)
     finished = main.get_by_text("Past results do not predict").or_(
         main.get_by_text("No ticker could be tested")
@@ -51,7 +51,7 @@ def run_setup(page, setup, day_setup=None):
     finished.first.wait_for(timeout=400_000)
     page.wait_for_timeout(8_000)
 
-    name = setup.split()[0].lower() + ("-0786" if day_setup == "0.786 buy" else "")
+    name = setup.split()[0].lower() + ("-0786" if day_setup == "0.786 setup" else "")
     page.screenshot(path=OUT / f"{name}.png")
     print(f"\n===== {setup} {day_setup or ''} =====")
     print(main.inner_text())
@@ -79,7 +79,7 @@ def main():
             results = [
                 run_setup(page, "Swing trade"),
                 run_setup(page, "Day trade", "Range breakout"),
-                run_setup(page, "Day trade", "0.786 buy"),
+                run_setup(page, "Day trade", "0.786 setup"),
             ]
             browser.close()
     finally:
