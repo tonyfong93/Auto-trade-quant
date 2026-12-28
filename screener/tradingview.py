@@ -3,15 +3,31 @@
 import json
 
 WIDGET_URL = "https://s3.tradingview.com/external-embedding/embed-widget-advanced-chart.js"
+HK_SUFFIX = ".HK"
+
+
+def widget_symbol(ticker):
+    """Return (TradingView symbol, timezone) for a dashboard or alert ticker."""
+    code = str(ticker).strip().upper()
+    if code.startswith("HKEX:"):
+        return code, "Asia/Hong_Kong"
+    if code.endswith(HK_SUFFIX) or code.isdigit():
+        # Yahoo writes HK shares as 0700.HK, Longbridge as 700.HK, TradingView
+        # as HKEX:700; a bare HKEX number such as 100 means HKEX:100.
+        number = code[: -len(HK_SUFFIX)] if code.endswith(HK_SUFFIX) else code
+        number = number.lstrip("0") or "0"
+        return f"HKEX:{number}", "Asia/Hong_Kong"
+    # Yahoo writes share classes as BRK-B, TradingView as BRK.B.
+    return str(ticker).replace("-", "."), "America/New_York"
 
 
 def chart_html(ticker, interval, height):
     """Return the widget page. interval is TradingView's code, e.g. "D" or "1"."""
+    symbol, timezone = widget_symbol(ticker)
     config = {
-        # Yahoo writes share classes as BRK-B, TradingView as BRK.B.
-        "symbol": ticker.replace("-", "."),
+        "symbol": symbol,
         "interval": interval,
-        "timezone": "America/New_York",
+        "timezone": timezone,
         "theme": "dark",
         "style": "1",
         "locale": "en",

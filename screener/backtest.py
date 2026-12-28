@@ -11,6 +11,7 @@ from zoneinfo import ZoneInfo
 
 import pandas as pd
 
+from .data import MARKET_TZ, market_timezone
 from .daytrade import evaluate_day
 from .rangetrade import find_range_trade
 from .signals import evaluate
@@ -169,9 +170,17 @@ def backtest_day_session(ticker, previous, today, settings, cost_pct=0.0):
     return None
 
 
-def finished_sessions(bars, now=None):
-    """Split intraday bars by day, leaving out a session still in progress."""
-    now = now or datetime.now(ZoneInfo("America/New_York"))
+def finished_sessions(bars, now=None, tz=MARKET_TZ):
+    """Split intraday bars by day, leaving out a session still in progress.
+
+    tz is the exchange's timezone: New York by default, Hong Kong for HKEX.
+    A naive now is taken as that market's clock time; an aware one is converted.
+    Both markets close at 16:00 local time.
+    """
+    zone = ZoneInfo(tz)
+    now = now or datetime.now(zone)
+    if now.tzinfo is not None:
+        now = now.astimezone(zone)
     sessions = [group for _, group in bars.groupby(bars.index.date)]
     if sessions and sessions[-1].index[0].date() == now.date() and now.hour < 16:
         sessions.pop()
@@ -180,7 +189,7 @@ def finished_sessions(bars, now=None):
 
 def backtest_day(ticker, bars, settings, cost_pct=0.0, now=None, range_trade=False):
     """Replay the 0.786 setup if range_trade is set, else the range breakout."""
-    sessions = finished_sessions(bars, now)
+    sessions = finished_sessions(bars, now, market_timezone(ticker))
     if range_trade:
         trades = (backtest_range_session(ticker, today, settings, cost_pct) for today in sessions)
         return [trade for trade in trades if trade]

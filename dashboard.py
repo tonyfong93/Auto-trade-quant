@@ -3,13 +3,16 @@
 Run with:  streamlit run dashboard.py
 """
 
+import os
 import re
+from zoneinfo import ZoneInfo
 
 import altair as alt
 import pandas as pd
 import streamlit as st
 
 from screener import options
+from screener.alerts import latest_by_ticker, load_signals
 from screener.backtest import (
     backtest_day,
     backtest_swing,
@@ -17,7 +20,7 @@ from screener.backtest import (
     finished_sessions,
     summarize_trades,
 )
-from screener.data import PROVIDERS
+from screener.data import HK_TZ, MARKET_TZ, PROVIDERS, market_timezone
 from screener.daytrade import DaySettings, evaluate_day, since_open_pct, split_sessions
 from screener.rangetrade import find_range_trade
 from screener.signals import RULES, Settings, evaluate
@@ -25,7 +28,8 @@ from screener.style import CSS
 from screener.tradingview import chart_html
 
 DEFAULT_TICKERS = "AAPL, MSFT, NVDA, AMD, TSLA, META, AMZN, GOOGL, PLTR, COIN"
-TICKER_PATTERN = re.compile(r"^[A-Z0-9.\-]{1,10}$")
+DEFAULT_HK_TICKERS = "100, 700, 9988, 3690, 1211, 1299, 5, 1810"
+TICKER_PATTERN = re.compile(r"^[A-Z0-9.:\-]{1,10}$")
 MAX_TICKERS = 50
 
 UP, DOWN, ACCENT, MUTED = "#26a69a", "#ef5350", "#2f81f7", "#8b949e"
@@ -121,6 +125,94 @@ def tradingview_chart(ticker, interval):
         "Loaded from TradingView with its own data, so prices can differ from the scan. "
         "It does not show the signal levels."
     )
+
+
+def bar_time_text(ticker, bar_time):
+    """Bar open time in the exchange's local timezone."""
+    zone = "Asia/Hong_Kong" if str(ticker).upper().startswith("HKEX:") else "America/New_York"
+    return bar_time.tz_convert(ZoneInfo(zone)).strftime("%Y-%m-%d %H:%M")
+
+
+def side_color(value):
+    return f"color: {UP if str(value).lower() == 'buy' else DOWN}; font-weight: 600"
+
+
+def alerts_section(log_path):
+    st.title("TradingView alerts")
+    st.caption(
+        "Dry-run signals written by receiver.py from TradingView alerts. "
+        "Nothing here places orders."
+    )
+    frame = load_signals(log_path)
+    if frame.empty:
+        st.info(
+            f"No alerts in {log_path} yet. Start receiver.py with WEBHOOK_SECRET set and the "
+            "HKEX tickers in ALLOWED_TICKERS, then create a TradingView alert with the webhook URL.",
+            icon=":material/notifications:",
+        )
+        return
+
+    received = frame["received_at"].max()
+    metric_row(
+        "alerts_summary",
+        [
+            ("Alerts", len(frame)),
+            ("Buy", int((frame["side"] == "buy").sum())),
+            ("Sell", int((frame["side"] == "sell").sum())),
+            ("Tickers", frame["ticker"].nunique()),
+            ("Last received (UTC)", "n/a" if pd.isna(received) else f"{received:%Y-%m-%d %H:%M}"),
+        ],
+    )
+
+    st.subheader("Signals", divider="gray")
+    with st.container(horizontal=True, vertical_alignment="bottom", gap="medium"):
+        side = st.segmented_control("Side", ["All", "Buy", "Sell"], default="All", required=True)
+        tickers = st.multiselect(
+            "Tickers", sorted(frame["ticker"].unique()), placeholder="All tickers"
+        )
+        latest_only = st.checkbox("Only latest per ticker")
+        if st.button("Refresh", icon=":material/refresh:"):
+            st.rerun()
+
+    shown = frame
+    if side in ("Buy", "Sell"):
+        shown = shown[shown["side"].str.lower() == side.lower()]
+    if tickers:
+        shown = shown[shown["ticker"].isin(tickers)]
+    if latest_only:
+        shown = latest_by_ticker(shown)
+
+    table = pd.DataFrame(
+        {
+            "Received (UTC)": shown["received_at"].dt.strftime("%Y-%m-%d %H:%M:%S"),
+            "Ticker": shown["ticker"],
+            "Side": shown["side"].str.capitalize(),
+            "Bar time": [
+                bar_time_text(ticker, moment)
+                for ticker, moment in zip(shown["ticker"], shown["bar_time"])
+            ],
+            "Fib 1.272": shown["fib_1272"],
+            "Fib 1.618": shown["fib_1618"],
+        }
+    )
+    st.caption(
+        f"{len(table)} of {len(frame)} alerts match. Bar time is exchange local time "
+        "(Hong Kong for HKEX, New York otherwise)."
+    )
+    st.dataframe(
+        table.style.map(side_color, subset=["Side"]),
+        hide_index=True,
+        width="stretch",
+        column_config={
+            "Ticker": PINNED,
+            "Fib 1.272": st.column_config.NumberColumn(format="%.2f"),
+            "Fib 1.618": st.column_config.NumberColumn(format="%.2f"),
+        },
+    )
+
+    st.subheader("TradingView chart", divider="gray")
+    selected = st.selectbox("Ticker", sorted(frame["ticker"].unique()))
+    tradingview_chart(selected, "D")
 
 
 def parse_tickers(text):
@@ -325,7 +417,7 @@ def day_section(source, tickers, settings):
     st.title("Day-trade signals")
     st.caption(
         f"Source: {source}. 2-minute candles, regular session only. "
-        "Signals are rule checks on delayed data, not trade recommendations."
+        f"Signals are rule checks on {source} data, not trade recommendations."
     )
 
     results, setups, sessions, problems = {}, {}, {}, []
@@ -347,10 +439,21 @@ def day_section(source, tickers, settings):
         return
 
     session_day = max(today.index[-1] for today in sessions.values())
-    st.caption(f"Latest candle: {session_day:%Y-%m-%d %H:%M} New York time.")
+    zones = {market_timezone(ticker) for ticker in sessions}
+    if zones == {HK_TZ}:
+        st.caption(f"Latest candle: {session_day:%Y-%m-%d %H:%M} Hong Kong time.")
+        close_text = "15:58 Hong Kong time (11:58 on half days)"
+    elif zones == {MARKET_TZ}:
+        st.caption(f"Latest candle: {session_day:%Y-%m-%d %H:%M} New York time.")
+        close_text = "15:58 New York time (12:58 on half days)"
+    else:
+        st.caption(
+            f"Latest candle: {session_day:%Y-%m-%d %H:%M} exchange time "
+            "(Hong Kong for HKEX, New York otherwise)."
+        )
+        close_text = "15:58 exchange time (11:58 Hong Kong or 12:58 New York on half days)"
     st.info(
-        "Close every day trade by 15:58 New York time (12:58 on half days), "
-        "whether or not it hit the target.",
+        f"Close every day trade by {close_text}, whether or not it hit the target.",
         icon=":material/schedule:",
     )
 
@@ -589,48 +692,73 @@ def backtest_section(source, tickers, setup, settings, days, cost_pct, range_tra
 
 with st.sidebar:
     st.header("Trade signals")
-    mode = st.radio("Section", ["Swing trade", "Day trade", "Backtest"])
-    backtesting = mode == "Backtest"
-    setup = st.radio("Setup to test", ["Swing trade", "Day trade"]) if backtesting else mode
-    range_trade = False
-    if backtesting and setup == "Day trade":
-        range_trade = st.radio("Day-trade setup", ["Range breakout", "0.786 setup"]) == "0.786 setup"
-    with st.form("scan"):
+    mode = st.radio(
+        "Section", ["Swing trade", "Day trade", "Backtest", "TradingView alerts"], key="section"
+    )
+    alerts_mode = mode == "TradingView alerts"
+    if alerts_mode:
+        log_path = st.text_input("Signal log", os.environ.get("SIGNAL_LOG", "signals.jsonl"))
+        st.caption("Alerts are read from the file written by receiver.py.")
+    else:
+        backtesting = mode == "Backtest"
+        setup = st.radio("Setup to test", ["Swing trade", "Day trade"]) if backtesting else mode
+        range_trade = False
+        if backtesting and setup == "Day trade":
+            range_trade = st.radio("Day-trade setup", ["Range breakout", "0.786 setup"]) == "0.786 setup"
         source = st.selectbox("Data source", list(PROVIDERS), key="source")
-        ticker_text = st.text_area("Tickers", DEFAULT_TICKERS, height=100, key="tickers")
-        if backtesting:
-            if setup == "Day trade":
-                history_days = st.slider("History (calendar days)", 10, 365, 59)
-                st.caption("Yahoo has at most 59 days of 2-minute candles, Tradier about 19.")
-            else:
-                history_days = 365 * st.slider("History (years)", 1, 10, 5)
-            cost_pct = st.number_input("Cost per round trip (%)", 0.0, 2.0, 0.05, 0.01)
-        if setup == "Swing trade":
-            with st.expander("Chart rules"):
-                lookback = st.slider("Lookback (trading days)", 40, 250, 120)
-                reversal_pct = st.slider("Swing size (%)", 2.0, 15.0, 5.0, 0.5)
-                tolerance_pct = st.slider("Level tolerance (%)", 0.5, 5.0, 2.0, 0.5)
-                tests = st.slider("Break-through attempts", 1, 8, (3, 5))
-                washes = st.slider("Bottom washes", 1, 8, (3, 4))
-            option_rules = {}
-            if not backtesting:
-                with st.expander("Options rules"):
-                    max_days = st.slider("Option expiries within (days)", 7, 120, 45)
-                    option_rules["dex_ratio_min"] = st.slider("Minimum delta ratio", 0.0, 1.0, 0.3, 0.05)
-                    option_rules["flip_warn_pct"] = st.slider(
-                        "Gamma-zero warning distance (%)", 0.5, 10.0, 3.0, 0.5
+        if source == "Longbridge":
+            st.caption(
+                "Longbridge codes: `100.HK` or just `100` for HKEX 100, `700.HK` or `700`, "
+                "`AAPL.US` or `AAPL`. HKEX sessions run 09:30-12:00 and 13:00-16:00 Hong Kong time."
+            )
+        default_tickers = DEFAULT_HK_TICKERS if source == "Longbridge" else DEFAULT_TICKERS
+        with st.form("scan"):
+            ticker_text = st.text_area(
+                "Tickers", default_tickers, height=100, key=f"tickers_{source}"
+            )
+            if backtesting:
+                if setup == "Day trade":
+                    # Longbridge keeps years of minute bars; the others cap out much sooner.
+                    history_max = 1095 if source == "Longbridge" else 365
+                    history_days = st.slider("History (calendar days)", 10, history_max, 59)
+                    st.caption(
+                        "Yahoo has at most 59 days of 2-minute candles, Tradier about 19. "
+                        "Longbridge keeps 3 years of HKEX minute bars (8 years from HKD 80,000 in assets); "
+                        "finished weeks stay cached, so 3 years takes about 2 minutes to fetch the first time."
                     )
-        else:
-            with st.expander("Day-trade rules"):
-                max_gap_pct = st.slider("Maximum open gap from yesterday's close (%)", 0.1, 5.0, 1.0, 0.1)
-                min_candles = st.slider(
-                    "Candles to wait after the open (2-minute)", 1, 120, 1,
-                    help="1 means no wait: everything counts from the first candle of the day.",
-                )
-                max_band_pct = st.slider("Maximum range since the open (%)", 0.2, 5.0, 1.5, 0.1)
-                min_touches = st.slider("0.786 setup: touches of the day high or low (at least)", 2, 8, 3)
-                touch_zone_pct = st.slider("0.786 setup: touch distance (% of today's range)", 2.0, 20.0, 10.0, 1.0)
-        st.form_submit_button("Run backtest" if backtesting else "Scan", type="primary", width="stretch")
+                else:
+                    history_days = 365 * st.slider("History (years)", 1, 10, 5)
+                cost_pct = st.number_input("Cost per round trip (%)", 0.0, 2.0, 0.05, 0.01)
+            if setup == "Swing trade":
+                with st.expander("Chart rules"):
+                    lookback = st.slider("Lookback (trading days)", 40, 250, 120)
+                    reversal_pct = st.slider("Swing size (%)", 2.0, 15.0, 5.0, 0.5)
+                    tolerance_pct = st.slider("Level tolerance (%)", 0.5, 5.0, 2.0, 0.5)
+                    tests = st.slider("Break-through attempts", 1, 8, (3, 5))
+                    washes = st.slider("Bottom washes", 1, 8, (3, 4))
+                option_rules = {}
+                if not backtesting:
+                    with st.expander("Options rules"):
+                        max_days = st.slider("Option expiries within (days)", 7, 120, 45)
+                        option_rules["dex_ratio_min"] = st.slider("Minimum delta ratio", 0.0, 1.0, 0.3, 0.05)
+                        option_rules["flip_warn_pct"] = st.slider(
+                            "Gamma-zero warning distance (%)", 0.5, 10.0, 3.0, 0.5
+                        )
+            else:
+                with st.expander("Day-trade rules"):
+                    max_gap_pct = st.slider("Maximum open gap from yesterday's close (%)", 0.1, 5.0, 1.0, 0.1)
+                    min_candles = st.slider(
+                        "Candles to wait after the open (2-minute)", 1, 120, 1,
+                        help="1 means no wait: everything counts from the first candle of the day.",
+                    )
+                    max_band_pct = st.slider("Maximum range since the open (%)", 0.2, 5.0, 1.5, 0.1)
+                    min_touches = st.slider("0.786 setup: touches of the day high or low (at least)", 2, 8, 3)
+                    touch_zone_pct = st.slider("0.786 setup: touch distance (% of today's range)", 2.0, 20.0, 10.0, 1.0)
+            st.form_submit_button("Run backtest" if backtesting else "Scan", type="primary", width="stretch")
+
+if alerts_mode:
+    alerts_section(log_path)
+    st.stop()
 
 tickers = parse_tickers(ticker_text)
 if not tickers:
@@ -662,7 +790,7 @@ if backtesting:
 
 st.title("Swing-trade signals")
 st.caption(
-    f"Source: {source}. Signals are rule checks on delayed data, not trade recommendations."
+    f"Source: {source}. Signals are rule checks on {source} data, not trade recommendations."
 )
 
 results, loaded, problems = {}, {}, []

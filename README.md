@@ -1,7 +1,8 @@
 # Auto-trade-quant
 
-A swing-signal screener dashboard for US stocks, plus a TradingView signal
-script and a dry-run webhook receiver. Nothing here places orders.
+A swing-signal screener dashboard for US and Hong Kong stocks, plus a
+TradingView signal script and a dry-run webhook receiver. Nothing here places
+orders.
 
 ## Contents
 
@@ -44,10 +45,47 @@ Data sources:
 
   On Streamlit Community Cloud, add keys and tokens under the app's
   **Settings > Secrets** instead, for example `MASSIVE_API_KEY = "your-key"`.
+- **Longbridge**: HKEX and US stocks through the Longbridge OpenAPI (the
+  `longbridge` Python package). Create an OpenAPI application at
+  <https://open.longbridge.com/> and turn on the quote permission for the
+  account, then set its App Key, App Secret and Access Token before starting
+  the dashboard, or copy `.env.example` to `.env` in this folder and fill it in
+  (`.env` is already ignored by git). Never commit them:
+
+  ```sh
+  export LONGBRIDGE_APP_KEY="your-app-key"
+  export LONGBRIDGE_APP_SECRET="your-app-secret"
+  export LONGBRIDGE_ACCESS_TOKEN="your-access-token"
+  ```
+
+  ```powershell
+  $env:LONGBRIDGE_APP_KEY = "your-app-key"
+  $env:LONGBRIDGE_APP_SECRET = "your-app-secret"
+  $env:LONGBRIDGE_ACCESS_TOKEN = "your-access-token"
+  ```
+
+  ```
+  # .env in the project folder
+  LONGBRIDGE_APP_KEY=your-app-key
+  LONGBRIDGE_APP_SECRET=your-app-secret
+  LONGBRIDGE_ACCESS_TOKEN=your-access-token
+  ```
+
+  Tickers can be written Longbridge style (`100.HK`, `700.HK`, `AAPL.US`), or
+  as `HKEX:100` / `0100.HK`; a bare HKEX number such as `100` is a Hong Kong
+  stock and a bare US symbol such as `AAPL` is a US stock. Choosing Longbridge
+  fills the Tickers box with an HKEX watchlist starting with `100`, `700` and
+  `9988`. HKEX intraday bars use Hong Kong time and sessions (09:30-12:00 and
+  13:00-16:00). Daily history starts in 2004-06 for HKEX; minute history reaches
+  back to 2008-11, limited to 3 years for accounts under HKD 80,000 and 8 years
+  at HKD 80,000 or more. The API returns at most 1000 bars per request, so the
+  provider fetches in date windows and spaces requests to stay under 60 per 30
+  seconds. Longbridge does not provide an options chain here, so the swing
+  screener's options rules are skipped.
 - **Demo (synthetic)**: fake data for trying the dashboard offline.
 
 The **Section** switch at the top of the sidebar chooses between the swing
-screener, the day-trade signals and the backtest.
+screener, the day-trade signals, the backtest and TradingView alerts.
 
 The rule settings are in the folded groups in the sidebar. Colors are set in
 `.streamlit/config.toml`, card layout and animations in `screener/style.py`. The
@@ -65,8 +103,9 @@ It is the stock's move, not the profit of a trade, so a short gains when it is r
 
 ### Day-trade signals
 
-Uses 2-minute candles from the regular session (09:30-16:00 New York time).
-"Yesterday" is the previous session and "today" is the latest one in the data.
+Uses 2-minute candles from the regular session (09:30-16:00 New York time, or
+09:30-12:00 and 13:00-16:00 Hong Kong time for HKEX stocks). "Yesterday" is the
+previous session and "today" is the latest one in the data.
 
 | Rule | Check | Result |
 | ---- | ----- | ------ |
@@ -137,7 +176,7 @@ Replays a setup on past bars with the rule settings from the sidebar.
 | Entry signal | First close above resistance with rules 1 and 7 passing | First close outside the narrow range, from the second candle on, in the target direction, with rules 1 and 2 passing |
 | Stop | Last confirmed swing low | Other side of the range |
 | Target | Fib 1.618 | Fib 2.618 |
-| Otherwise | Held until stop or target | Closed at the last candle's open, 2 minutes before the market shuts (15:58, or 12:58 on half days) |
+| Otherwise | Held until stop or target | Closed at the last candle's open, 2 minutes before the market shuts (15:58 exchange time; 12:58 New York or 11:58 Hong Kong on half days) |
 
 - The day trade column is the **Range breakout** setup. Choose **0.786 setup** in
   the sidebar to test that one instead, with the rules listed above. It fills at
@@ -150,17 +189,55 @@ Replays a setup on past bars with the rule settings from the sidebar.
 - Wall attempts and delta (rules 3 and 4) are not tested, because the data
   sources here provide no past open interest.
 - Yahoo has about 60 days of 2-minute candles and Tradier about 20 days.
-  Massive history depends on the plan.
+  Massive history depends on the plan. Longbridge has 3 years of HKEX minute
+  history (8 years from HKD 80,000 in assets), so its day-trade history slider
+  goes up to 1095 days; requests are made in weekly date windows so each stays
+  under the 1000 bar limit. Finished weekly windows stay cached, so widening
+  the range only fetches the newly reached older weeks. Fetching 3 years takes
+  about 2 minutes the first time.
+- HKEX tickers (for example `100`, `100.HK` or `HKEX:100`) are replayed on
+  Hong Kong time, 09:30-12:00 and 13:00-16:00, with the day's last candle at
+  15:58; the "in progress" check for today's session also uses Hong Kong time.
 - Returns are summed over equal-sized trades, after the cost setting. Past
   results do not predict future ones.
+
+To backtest HKEX stock 100 with Longbridge:
+
+1. Copy `.env.example` to `.env` and fill in your App Key, App Secret and Access
+   Token (or set the three `LONGBRIDGE_*` environment variables), then restart
+   the dashboard.
+2. Choose **Backtest** under **Section** and **Day trade** or **Swing trade**
+   under **Setup to test**.
+3. Choose **Longbridge** under **Data source**. The Tickers box fills with the
+   HKEX watchlist starting with `100`; edit it to just `100` to test only that
+   stock.
+4. Pick the history length and click **Run backtest**. For HKEX day trades the
+   2-minute candles run 09:30-12:00 and 13:00-16:00 Hong Kong time, and trades
+   are reported in Hong Kong time.
+
+### TradingView alerts
+
+Select **TradingView alerts** under **Section** to see the signals that
+`receiver.py` logged from TradingView webhook alerts. The sidebar's **Signal
+log** field points at the log file (`SIGNAL_LOG`, default `signals.jsonl`).
+
+The page shows totals, filters by side and ticker, and can keep only the latest
+alert per ticker. Bar times are shown in the exchange's local time (Hong Kong
+for `HKEX:` tickers) and received times are UTC. The embedded TradingView chart
+maps `HKEX:700` or `0700.HK` to the `HKEX:700` symbol with Hong Kong time, so
+an HKEX data subscription supplies the chart.
 
 ## Run the receiver
 
 ```sh
 export WEBHOOK_SECRET="$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')"
 echo "$WEBHOOK_SECRET"   # paste this into the indicator's "Webhook secret" input
+export ALLOWED_TICKERS="HKEX:700,HKEX:9988,HKEX:3690"   # your HKEX watchlist
 python3 receiver.py
 ```
+
+In PowerShell, set the same variables with `$env:WEBHOOK_SECRET = "..."` and
+`$env:ALLOWED_TICKERS = "HKEX:700,HKEX:9988,HKEX:3690"`.
 
 | Variable          | Default         | Purpose                                   |
 | ----------------- | --------------- | ----------------------------------------- |
@@ -194,6 +271,10 @@ Responses:
    input to the same value as `WEBHOOK_SECRET`.
 2. Create an alert on the indicator with the condition **Any alert() function call**.
 3. Set the alert's webhook URL to `https://<your-host>/webhook`.
+
+The alert sends the chart's TradingView ticker ID, so the same IDs (for
+example `HKEX:700`) must be listed in `ALLOWED_TICKERS`. The new alert then
+appears in the dashboard's **TradingView alerts** section.
 
 TradingView only delivers webhooks to public URLs on ports 80 or 443, so put
 the receiver behind an HTTPS reverse proxy or tunnel that forwards to
