@@ -286,6 +286,36 @@ class LongbridgeProviderTest(unittest.TestCase):
         self.assertEqual(len(context.calls), calls)
         self.assertTrue(first.equals(second))
 
+    def test_fresh_intraday_refetches_only_the_window_with_today(self):
+        today = datetime.now(ZoneInfo(HK_TZ)).date()
+        rows = [
+            candle(f"{today} 09:30", 10.0, day=today),
+            candle(f"{today - timedelta(days=1)} 09:30", 11.0, day=today - timedelta(days=1)),
+        ]
+        context, provider = self.provider(rows)
+        outdated = provider.intraday("100", days=10)
+        calls = len(context.calls)
+
+        context.rows.append(candle(f"{today} 09:32", 12.0, day=today, close=12.2))
+        fresh = provider.intraday("100", days=10, fresh=True)
+
+        self.assertEqual(len(context.calls), calls + 1)
+        self.assertNotEqual(len(fresh), len(outdated))
+        self.assertEqual(fresh["Close"].iloc[-1], 12.2)
+
+    def test_fresh_daily_refetches_the_current_window(self):
+        today = datetime.now(ZoneInfo(HK_TZ)).date()
+        context, provider = self.provider([candle(f"{today} 10:00", 10.0, day=today)])
+        provider.prices("100", days=10)
+        calls = len(context.calls)
+
+        context.rows.append(candle(f"{today} 11:00", 11.0, day=today))
+        fresh = provider.prices("100", days=10, fresh=True)
+
+        self.assertEqual(len(context.calls), calls + 1)
+        # Both rows are today's daily bar; the fresh fetch replaces it.
+        self.assertEqual(fresh["Open"].tolist(), [11.0])
+
     def test_no_data_raises_value_error(self):
         _, provider = self.provider([])
         with self.assertRaises(ValueError):

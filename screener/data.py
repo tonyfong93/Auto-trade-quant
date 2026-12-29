@@ -82,7 +82,7 @@ class YahooProvider:
 
     name = "Yahoo Finance"
 
-    def prices(self, ticker, days=365):
+    def prices(self, ticker, days=365, fresh=False):
         import yfinance as yf
 
         frame = yf.Ticker(ticker).history(
@@ -92,7 +92,7 @@ class YahooProvider:
             raise ValueError("no price data")
         return frame[["Open", "High", "Low", "Close", "Volume"]].dropna()
 
-    def intraday(self, ticker, days=7):
+    def intraday(self, ticker, days=7, fresh=False):
         import yfinance as yf
 
         # Yahoo only serves 2-minute bars for the last 60 days.
@@ -164,7 +164,7 @@ class TradierProvider:
                 raise ValueError("Tradier rejected the token (check TRADIER_SANDBOX)") from None
             raise ValueError(f"Tradier returned HTTP {error.code}") from None
 
-    def prices(self, ticker, days=365):
+    def prices(self, ticker, days=365, fresh=False):
         today = date.today()
         payload = self._fetch(
             "/markets/history",
@@ -185,7 +185,7 @@ class TradierProvider:
         )[["Open", "High", "Low", "Close", "Volume"]]
         return frame.apply(pd.to_numeric, errors="coerce").dropna().sort_index()
 
-    def intraday(self, ticker, days=7):
+    def intraday(self, ticker, days=7, fresh=False):
         today = date.today()
         days = min(days, 19)  # Tradier keeps about 20 days of 1-minute bars.
         payload = self._fetch(
@@ -295,7 +295,7 @@ class MassiveProvider:
                 break
         return results
 
-    def prices(self, ticker, days=365):
+    def prices(self, ticker, days=365, fresh=False):
         today = date.today()
         start = (today - timedelta(days=days)).isoformat()
         symbol = urllib.parse.quote(ticker, safe="")
@@ -305,7 +305,7 @@ class MassiveProvider:
                 {"adjusted": "true", "sort": "asc", "limit": 5000},
             )
         except NotEntitledError:
-            return self._fallback.prices(ticker, days)
+            return self._fallback.prices(ticker, days, fresh=fresh)
         if not results:
             raise ValueError("no price data")
         frame = pd.DataFrame(results)
@@ -315,7 +315,7 @@ class MassiveProvider:
         )[["Open", "High", "Low", "Close", "Volume"]]
         return frame.apply(pd.to_numeric, errors="coerce").dropna().sort_index()
 
-    def intraday(self, ticker, days=7):
+    def intraday(self, ticker, days=7, fresh=False):
         today = date.today()
         start = (today - timedelta(days=days)).isoformat()
         symbol = urllib.parse.quote(ticker, safe="")
@@ -325,7 +325,7 @@ class MassiveProvider:
                 {"adjusted": "true", "sort": "asc", "limit": 50000},
             )
         except NotEntitledError:
-            return self._fallback.intraday(ticker, days)
+            return self._fallback.intraday(ticker, days, fresh=fresh)
         if not results:
             raise ValueError("no intraday data")
         frame = pd.DataFrame(results)
@@ -490,10 +490,10 @@ class LongbridgeProvider:
                     continue
                 raise ValueError(f"Longbridge: {error}") from None
 
-    def _cached(self, key, ttl, build):
+    def _cached(self, key, ttl, build, fresh=False):
         now = time.monotonic()
         hit = self._cache.get(key)
-        if hit is not None and now - hit[0] < ttl:
+        if not fresh and hit is not None and now - hit[0] < ttl:
             return hit[1].copy()
         value = build()
         self._cache[key] = (now, value)
@@ -530,12 +530,18 @@ class LongbridgeProvider:
         frame = frame.apply(pd.to_numeric, errors="coerce").dropna().sort_index()
         return frame[~frame.index.duplicated(keep="last")][OHLCV]
 
-    def _window(self, symbol, period_name, period, adjust, start, stop, tz, ttl, today):
-        """Fetch one date window; finished windows are cached for good."""
+    def _window(
+        self, symbol, period_name, period, adjust, start, stop, tz, ttl, today, fresh=False
+    ):
+        """Fetch one date window; finished windows are cached for good.
+
+        With fresh=True the window that includes today is fetched again even
+        when its short TTL has not expired; finished windows stay cached.
+        """
         key = (symbol, period_name, start, stop)
         now = time.monotonic()
         hit = self._cache.get(key)
-        if hit is not None and (stop < today or now - hit[0] < ttl):
+        if hit is not None and (stop < today or (not fresh and now - hit[0] < ttl)):
             return hit[1]
         rows = self._request(
             lambda: self._context_or_create().history_candlesticks_by_date(
@@ -546,7 +552,7 @@ class LongbridgeProvider:
         self._cache[key] = (now, frame)
         return frame
 
-    def _history(self, symbol, period_name, start, end, chunk_days, tz, ttl):
+    def _history(self, symbol, period_name, start, end, chunk_days, tz, ttl, fresh=False):
         """Every bar between two dates, in end-aligned windows that stay cached.
 
         Windows line up from the latest date backwards, so widening a range
@@ -563,7 +569,8 @@ class LongbridgeProvider:
             window_start = cursor - timedelta(days=chunk_days - 1)
             frames.append(
                 self._window(
-                    symbol, period_name, period, adjust, window_start, cursor, tz, ttl, end
+                    symbol, period_name, period, adjust, window_start, cursor, tz, ttl, end,
+                    fresh=fresh,
                 )
             )
             cursor = window_start - timedelta(days=1)
@@ -574,7 +581,7 @@ class LongbridgeProvider:
         frame = frame[~frame.index.duplicated(keep="last")]
         return frame[frame.index >= pd.Timestamp(start)][OHLCV]
 
-    def prices(self, ticker, days=365):
+    def prices(self, ticker, days=365, fresh=False):
         symbol = longbridge_symbol(ticker)
         tz = market_timezone(ticker)
         end = datetime.now(ZoneInfo(tz)).date()
@@ -582,7 +589,7 @@ class LongbridgeProvider:
 
         def build():
             frame = self._history(
-                symbol, "1d", start, end, self.daily_chunk_days, tz, self.daily_ttl
+                symbol, "1d", start, end, self.daily_chunk_days, tz, self.daily_ttl, fresh=fresh
             )
             frame.index = frame.index.normalize()
             frame = frame[~frame.index.duplicated(keep="last")]
@@ -590,9 +597,9 @@ class LongbridgeProvider:
                 raise ValueError("no price data")
             return frame
 
-        return self._cached((symbol, "1d", start, end), self.daily_ttl, build)
+        return self._cached((symbol, "1d", start, end), self.daily_ttl, build, fresh=fresh)
 
-    def intraday(self, ticker, days=7):
+    def intraday(self, ticker, days=7, fresh=False):
         symbol = longbridge_symbol(ticker)
         tz = market_timezone(ticker)
         end = datetime.now(ZoneInfo(tz)).date()
@@ -600,14 +607,17 @@ class LongbridgeProvider:
 
         def build():
             frame = self._history(
-                symbol, "2m", start, end, self.intraday_chunk_days, tz, self.intraday_ttl
+                symbol, "2m", start, end, self.intraday_chunk_days, tz, self.intraday_ttl,
+                fresh=fresh,
             )
             frame = regular_session(frame, tz)
             if frame.empty:
                 raise ValueError("no intraday data")
             return frame
 
-        return self._cached((symbol, "2m", start, end), self.intraday_ttl, build)
+        return self._cached(
+            (symbol, "2m", start, end), self.intraday_ttl, build, fresh=fresh
+        )
 
     def chain(self, ticker, spot, max_days):
         raise ValueError("options chain is not available from Longbridge")
@@ -621,7 +631,7 @@ class DemoProvider:
     def _rng(self, ticker, salt):
         return np.random.default_rng(zlib.crc32(f"{ticker}:{salt}".encode()))
 
-    def prices(self, ticker, days=365):
+    def prices(self, ticker, days=365, fresh=False):
         rng = self._rng(ticker, "prices")
         bars = round(days * 252 / 365)
         level = rng.uniform(20, 300)
@@ -644,7 +654,7 @@ class DemoProvider:
             index=pd.bdate_range(end=pd.Timestamp(date.today()), periods=bars),
         )
 
-    def intraday(self, ticker, days=7):
+    def intraday(self, ticker, days=7, fresh=False):
         rng = self._rng(ticker, "intraday")
         end = pd.Timestamp(date.today())
         sessions = pd.bdate_range(end=end, periods=2 if days <= 7 else days * 5 // 7)

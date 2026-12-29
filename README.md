@@ -87,6 +87,14 @@ Data sources:
 The **Section** switch at the top of the sidebar chooses between the swing
 screener, the day-trade signals, the backtest and TradingView alerts.
 
+The live **Swing trade** and **Day trade** pages auto-fetch fresh data every
+10 seconds by default. The **Auto-fetch every 10 seconds** toggle in the
+sidebar turns this off; **Scan** still applies edited tickers and rule
+settings. Prices and signals refresh on every poll, while options chains stay
+cached for 15 minutes to limit API calls. Auto-fetch does not run on the
+backtest page. With Longbridge, each poll refreshes every ticker, so long
+watchlists take longer and use more of the API quota.
+
 The rule settings are in the folded groups in the sidebar. Colors are set in
 `.streamlit/config.toml`, card layout and animations in `screener/style.py`. The
 pages adapt to phones and tablets.
@@ -115,8 +123,9 @@ previous session and "today" is the latest one in the data.
 
 **Signal** means rules 1 and 2 both allow a trade. **Breakout ready** is
 reported separately, and stocks with both are listed in a banner. The 1% and
-1.5% values are sidebar settings, and so is an optional wait after the open. Intraday data is cached for one minute;
-press **Scan** to refresh.
+1.5% values are sidebar settings, and so is an optional wait after the open.
+While **Auto-fetch every 10 seconds** is on, intraday data is fetched again
+every 10 seconds; press **Scan** to apply new tickers or rule settings.
 
 **0.786 setup** is a separate setup, listed in its own table. It
 ignores the gap. The day high or low that price keeps testing sets the side:

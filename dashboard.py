@@ -5,6 +5,7 @@ Run with:  streamlit run dashboard.py
 
 import os
 import re
+import time
 from zoneinfo import ZoneInfo
 
 import altair as alt
@@ -32,6 +33,7 @@ DEFAULT_TICKERS = "AAPL, MSFT, NVDA, AMD, TSLA, META, AMZN, GOOGL, PLTR, COIN"
 DEFAULT_HK_TICKERS = "100, 700, 9988, 3690, 1211, 1299, 5, 1810"
 TICKER_PATTERN = re.compile(r"^[A-Z0-9.:\-]{1,10}$")
 MAX_TICKERS = 50
+AUTO_REFRESH_SECONDS = 10
 
 UP, DOWN, ACCENT, MUTED = "#26a69a", "#ef5350", "#2f81f7", "#8b949e"
 UP_FILLS = ("#12403b", "#0f5f57", "#0b7d70")
@@ -109,13 +111,23 @@ def fill_move(value):
     return f"background-color: {shade}; color: #ffffff; font-weight: 600"
 
 
+@st.cache_data(ttl=30, show_spinner=False)
+def load_prices(source, ticker, refresh_slot):
+    """Latest daily prices for one ticker, refreshed once per 10-second slot."""
+    return PROVIDERS[source].prices(ticker, fresh=True)
+
+
 @st.cache_data(ttl=900, show_spinner=False)
-def load(source, ticker, max_days):
-    provider = PROVIDERS[source]
-    prices = provider.prices(ticker)
+def load_chain(source, ticker, max_days, _spot):
+    """Options chain, kept for 15 minutes so auto-refresh does not hammer it."""
+    return PROVIDERS[source].chain(ticker, _spot, max_days)
+
+
+def load(source, ticker, max_days, refresh_slot=None):
+    prices = load_prices(source, ticker, refresh_slot)
     spot = float(prices["Close"].iloc[-1])
     try:
-        return prices, provider.chain(ticker, spot, max_days), None
+        return prices, load_chain(source, ticker, max_days, spot), None
     except Exception as error:  # options data is optional; price rules still run
         return prices, None, str(error)
 
@@ -318,9 +330,10 @@ def strike_chart(table, call_column, put_column, title, spot):
     return (bars + spot_line).properties(height=300)
 
 
-@st.cache_data(ttl=60, show_spinner=False)
-def load_intraday(source, ticker):
-    return PROVIDERS[source].intraday(ticker)
+@st.cache_data(ttl=30, show_spinner=False)
+def load_intraday(source, ticker, refresh_slot):
+    """Latest 2-minute bars, refreshed once per 10-second slot."""
+    return PROVIDERS[source].intraday(ticker, fresh=True)
 
 
 def range_status(today, setup):
@@ -414,7 +427,7 @@ def intraday_chart(today, row):
     return alt.layer(*candles(data, "time"), rules).resolve_scale(color="independent").properties(height=460)
 
 
-def day_section(source, tickers, settings):
+def day_section(source, tickers, settings, auto_refresh=False):
     st.title("Day-trade signals")
     st.caption(
         f"Source: {source}. 2-minute candles, regular session only. "
@@ -422,10 +435,11 @@ def day_section(source, tickers, settings):
     )
 
     results, setups, sessions, problems = {}, {}, {}, []
+    refresh_slot = int(time.time() // AUTO_REFRESH_SECONDS)
     progress = st.progress(0.0, text="Loading data")
     for position, ticker in enumerate(tickers, start=1):
         try:
-            previous, today = split_sessions(load_intraday(source, ticker))
+            previous, today = split_sessions(load_intraday(source, ticker, refresh_slot))
             results[ticker] = evaluate_day(previous, today, settings)
             setups[ticker] = find_range_trade(today, settings)
             sessions[ticker] = today
@@ -438,6 +452,11 @@ def day_section(source, tickers, settings):
     if not results:
         st.error("No ticker could be loaded.")
         return
+    if auto_refresh:
+        st.caption(
+            f"Auto-fetch every {AUTO_REFRESH_SECONDS} seconds is on. "
+            f"Last loaded at {time.strftime('%H:%M:%S')}."
+        )
 
     session_day = max(today.index[-1] for today in sessions.values())
     zones = {market_timezone(ticker) for ticker in sessions}
@@ -719,12 +738,180 @@ def backtest_section(
     )
 
 
+def swing_section(source, tickers, settings, max_days, auto_refresh=False):
+    st.title("Swing-trade signals")
+    st.caption(
+        f"Source: {source}. Signals are rule checks on {source} data, not trade recommendations."
+    )
+
+    results, loaded, problems = {}, {}, []
+    refresh_slot = int(time.time() // AUTO_REFRESH_SECONDS)
+    progress = st.progress(0.0, text="Loading data")
+    for position, ticker in enumerate(tickers, start=1):
+        try:
+            prices, chain, chain_error = load(source, ticker, max_days, refresh_slot)
+            results[ticker] = evaluate(prices, chain, settings)
+            loaded[ticker] = (prices, chain)
+            if chain_error:
+                problems.append(f"{ticker}: no options data ({chain_error})")
+            elif chain is None or chain.empty:
+                problems.append(f"{ticker}: no usable options data")
+        except Exception as error:
+            problems.append(f"{ticker}: {error}")
+        progress.progress(position / len(tickers), text=f"Loaded {ticker}")
+    progress.empty()
+
+    show_problems(problems)
+    if not results:
+        st.error("No ticker could be loaded.")
+        return
+    if auto_refresh:
+        st.caption(
+            f"Auto-fetch every {AUTO_REFRESH_SECONDS} seconds is on. "
+            f"Last loaded at {time.strftime('%H:%M:%S')}. Options chains refresh every 15 minutes."
+        )
+
+    table = pd.DataFrame(
+        [
+            {
+                "Ticker": ticker,
+                "Score": row["score"],
+                "Close": row["close"],
+                "Since open (%)": since_open_pct(loaded[ticker][0].tail(1)),
+                "Resistance": row["resistance"],
+                "Attempts": row["resistance_tests"],
+                "Broke out": row["breakout"],
+                "Fib 1.618": row["fib_1618"],
+                "Fib 2.618": row["fib_2618"],
+                "Washes": row["washes"],
+                "Call wall": row["call_wall"],
+                "Wall attempts": row["wall_tests"],
+                "Net delta ($M)": None if row["net_dex"] is None else row["net_dex"] / 1e6,
+                "Delta ratio": row["dex_ratio"],
+                "Net gamma ($M per 1%)": None if row["net_gex"] is None else row["net_gex"] / 1e6,
+                "Gamma zero": row["gamma_flip"],
+                "Distance to gamma zero (%)": row["flip_distance_pct"],
+                "Squeeze risk": row["squeeze_risk"],
+                "1 Attempts": row["rule_breakout_tests"],
+                "3 Wall attempts": row["rule_wall_tests"],
+                "4 Delta": row["rule_delta"],
+                "7 Washes": row["rule_washes"],
+            }
+            for ticker, row in results.items()
+        ]
+    )
+
+    metric_row(
+        "swing_summary",
+        [
+            ("Stocks scanned", len(table)),
+            ("All rules passed", int((table["Score"] == len(RULES)).sum())),
+            ("Broke out", int(table["Broke out"].sum())),
+            ("Squeeze risk", int((table["Squeeze risk"] == True).sum())),  # noqa: E712 - may hold None
+        ]
+    )
+
+    st.subheader("Signals", divider="gray")
+    with st.container(horizontal=True, vertical_alignment="center", gap="medium"):
+        min_score = st.slider("Minimum rules passed", 0, len(RULES), 0, width=240)
+        only_breakout = st.checkbox("Only stocks that broke out")
+        hide_squeeze = st.checkbox("Hide gamma squeeze risk")
+        all_columns = st.toggle("Show all columns")
+
+    shown = table[table["Score"] >= min_score]
+    if only_breakout:
+        shown = shown[shown["Broke out"]]
+    if hide_squeeze:
+        shown = shown[shown["Squeeze risk"] != True]  # noqa: E712 - keeps rows without options data
+    shown = shown.sort_values(["Score", "Ticker"], ascending=[False, True])
+
+    st.caption(f"{len(shown)} of {len(table)} stocks match")
+    st.dataframe(
+        shown.style.map(fill_move, subset=["Since open (%)"]),
+        hide_index=True,
+        width="stretch",
+        column_order=None if all_columns else [
+            "Ticker", "Score", "Close", "Since open (%)", "Resistance", "Broke out", "Fib 1.618", "Fib 2.618",
+            "Call wall", "Delta ratio", "Gamma zero", "Squeeze risk",
+        ],
+        column_config={
+            "Ticker": PINNED,
+            "Since open (%)": SINCE_OPEN,
+            "Score": st.column_config.ProgressColumn("Rules passed", width=110, min_value=0, max_value=len(RULES), format="%d"),
+            **{
+                name: st.column_config.NumberColumn(format="%.2f")
+                for name in (
+                    "Close", "Resistance", "Fib 1.618", "Fib 2.618", "Call wall", "Net delta ($M)",
+                    "Delta ratio", "Net gamma ($M per 1%)", "Gamma zero", "Distance to gamma zero (%)",
+                )
+            },
+        },
+    )
+
+    if shown.empty:
+        return
+
+    st.subheader("Stock detail", divider="gray")
+    left, right = st.columns([1, 3], vertical_alignment="bottom")
+    selected = left.selectbox("Stock", shown["Ticker"].tolist())
+    view = right.segmented_control(
+        "Chart", ["Signal levels", "TradingView", "Options exposure"], default="Signal levels", required=True
+    )
+    row = results[selected]
+    prices, chain = loaded[selected]
+
+    metric_row(
+        "swing_detail",
+        [
+            ("Close", price_text(row["close"])),
+            ("Resistance", price_text(row["resistance"])),
+            ("Fib 1.618", price_text(row["fib_1618"])),
+            ("Fib 2.618", price_text(row["fib_2618"])),
+            ("Gamma zero", price_text(row["gamma_flip"])),
+        ]
+    )
+    st.markdown(" ".join(rule_badge(name, row, chain) for name in RULES))
+    if view == "Signal levels":
+        st.altair_chart(price_chart(prices, row, settings.lookback), width="stretch")
+    elif view == "TradingView":
+        tradingview_chart(selected, "D")
+    elif chain is None or chain.empty:
+        st.info("No options data for this stock, so the exposure charts are unavailable.")
+    else:
+        by_strike = options.exposure_by_strike(chain, row["close"])
+        delta_column, gamma_column = st.columns(2)
+        with delta_column:
+            st.markdown("**Delta exposure by strike**")
+            st.altair_chart(
+                strike_chart(by_strike, "call_dex", "put_dex", "Delta exposure ($M)", row["close"]),
+                width="stretch",
+            )
+        with gamma_column:
+            st.markdown("**Gamma exposure by strike**")
+            st.altair_chart(
+                strike_chart(by_strike, "call_gex", "put_gex", "Gamma exposure ($M per 1%)", row["close"]),
+                width="stretch",
+            )
+        st.caption("The dashed line marks the last close.")
+
+
+@st.fragment(run_every=AUTO_REFRESH_SECONDS)
+def auto_day_section(source, tickers, settings):
+    day_section(source, tickers, settings, auto_refresh=True)
+
+
+@st.fragment(run_every=AUTO_REFRESH_SECONDS)
+def auto_swing_section(source, tickers, settings, max_days):
+    swing_section(source, tickers, settings, max_days, auto_refresh=True)
+
+
 with st.sidebar:
     st.header("Trade signals")
     mode = st.radio(
         "Section", ["Swing trade", "Day trade", "Backtest", "TradingView alerts"], key="section"
     )
     alerts_mode = mode == "TradingView alerts"
+    auto_refresh = False
     if alerts_mode:
         log_path = st.text_input("Signal log", os.environ.get("SIGNAL_LOG", "signals.jsonl"))
         st.caption("Alerts are read from the file written by receiver.py.")
@@ -739,6 +926,15 @@ with st.sidebar:
             st.caption(
                 "Longbridge codes: `100.HK` or just `100` for HKEX 100, `700.HK` or `700`, "
                 "`AAPL.US` or `AAPL`. HKEX sessions run 09:30-12:00 and 13:00-16:00 Hong Kong time."
+            )
+        if not backtesting:
+            auto_refresh = st.toggle(
+                f"Auto-fetch every {AUTO_REFRESH_SECONDS} seconds",
+                value=True,
+                help=(
+                    "Refreshes prices, signals and charts in the background. "
+                    "Turn off to stop automatic API calls and use Scan instead."
+                ),
             )
         default_tickers = DEFAULT_HK_TICKERS if source == "Longbridge" else DEFAULT_TICKERS
         with st.form("scan"):
@@ -809,6 +1005,8 @@ if setup == "Day trade":
         backtest_section(
             source, tickers, setup, day_settings, history_days, cost_pct, range_trade, starting_capital
         )
+    elif auto_refresh:
+        auto_day_section(source, tickers, day_settings)
     else:
         day_section(source, tickers, day_settings)
     st.stop()
@@ -830,151 +1028,6 @@ if backtesting:
     )
     st.stop()
 
-st.title("Swing-trade signals")
-st.caption(
-    f"Source: {source}. Signals are rule checks on {source} data, not trade recommendations."
+(auto_swing_section if auto_refresh else swing_section)(
+    source, tickers, settings, max_days
 )
-
-results, loaded, problems = {}, {}, []
-progress = st.progress(0.0, text="Loading data")
-for position, ticker in enumerate(tickers, start=1):
-    try:
-        prices, chain, chain_error = load(source, ticker, max_days)
-        results[ticker] = evaluate(prices, chain, settings)
-        loaded[ticker] = (prices, chain)
-        if chain_error:
-            problems.append(f"{ticker}: no options data ({chain_error})")
-        elif chain is None or chain.empty:
-            problems.append(f"{ticker}: no usable options data")
-    except Exception as error:
-        problems.append(f"{ticker}: {error}")
-    progress.progress(position / len(tickers), text=f"Loaded {ticker}")
-progress.empty()
-
-show_problems(problems)
-if not results:
-    st.error("No ticker could be loaded.")
-    st.stop()
-
-table = pd.DataFrame(
-    [
-        {
-            "Ticker": ticker,
-            "Score": row["score"],
-            "Close": row["close"],
-            "Since open (%)": since_open_pct(loaded[ticker][0].tail(1)),
-            "Resistance": row["resistance"],
-            "Attempts": row["resistance_tests"],
-            "Broke out": row["breakout"],
-            "Fib 1.618": row["fib_1618"],
-            "Fib 2.618": row["fib_2618"],
-            "Washes": row["washes"],
-            "Call wall": row["call_wall"],
-            "Wall attempts": row["wall_tests"],
-            "Net delta ($M)": None if row["net_dex"] is None else row["net_dex"] / 1e6,
-            "Delta ratio": row["dex_ratio"],
-            "Net gamma ($M per 1%)": None if row["net_gex"] is None else row["net_gex"] / 1e6,
-            "Gamma zero": row["gamma_flip"],
-            "Distance to gamma zero (%)": row["flip_distance_pct"],
-            "Squeeze risk": row["squeeze_risk"],
-            "1 Attempts": row["rule_breakout_tests"],
-            "3 Wall attempts": row["rule_wall_tests"],
-            "4 Delta": row["rule_delta"],
-            "7 Washes": row["rule_washes"],
-        }
-        for ticker, row in results.items()
-    ]
-)
-
-metric_row(
-    "swing_summary",
-    [
-        ("Stocks scanned", len(table)),
-        ("All rules passed", int((table["Score"] == len(RULES)).sum())),
-        ("Broke out", int(table["Broke out"].sum())),
-        ("Squeeze risk", int((table["Squeeze risk"] == True).sum())),  # noqa: E712 - may hold None
-    ]
-)
-
-st.subheader("Signals", divider="gray")
-with st.container(horizontal=True, vertical_alignment="center", gap="medium"):
-    min_score = st.slider("Minimum rules passed", 0, len(RULES), 0, width=240)
-    only_breakout = st.checkbox("Only stocks that broke out")
-    hide_squeeze = st.checkbox("Hide gamma squeeze risk")
-    all_columns = st.toggle("Show all columns")
-
-shown = table[table["Score"] >= min_score]
-if only_breakout:
-    shown = shown[shown["Broke out"]]
-if hide_squeeze:
-    shown = shown[shown["Squeeze risk"] != True]  # noqa: E712 - keeps rows without options data
-shown = shown.sort_values(["Score", "Ticker"], ascending=[False, True])
-
-st.caption(f"{len(shown)} of {len(table)} stocks match")
-st.dataframe(
-    shown.style.map(fill_move, subset=["Since open (%)"]),
-    hide_index=True,
-    width="stretch",
-    column_order=None if all_columns else [
-        "Ticker", "Score", "Close", "Since open (%)", "Resistance", "Broke out", "Fib 1.618", "Fib 2.618",
-        "Call wall", "Delta ratio", "Gamma zero", "Squeeze risk",
-    ],
-    column_config={
-        "Ticker": PINNED,
-        "Since open (%)": SINCE_OPEN,
-        "Score": st.column_config.ProgressColumn("Rules passed", width=110, min_value=0, max_value=len(RULES), format="%d"),
-        **{
-            name: st.column_config.NumberColumn(format="%.2f")
-            for name in (
-                "Close", "Resistance", "Fib 1.618", "Fib 2.618", "Call wall", "Net delta ($M)",
-                "Delta ratio", "Net gamma ($M per 1%)", "Gamma zero", "Distance to gamma zero (%)",
-            )
-        },
-    },
-)
-
-if shown.empty:
-    st.stop()
-
-st.subheader("Stock detail", divider="gray")
-left, right = st.columns([1, 3], vertical_alignment="bottom")
-selected = left.selectbox("Stock", shown["Ticker"].tolist())
-view = right.segmented_control(
-    "Chart", ["Signal levels", "TradingView", "Options exposure"], default="Signal levels", required=True
-)
-row = results[selected]
-prices, chain = loaded[selected]
-
-metric_row(
-    "swing_detail",
-    [
-        ("Close", price_text(row["close"])),
-        ("Resistance", price_text(row["resistance"])),
-        ("Fib 1.618", price_text(row["fib_1618"])),
-        ("Fib 2.618", price_text(row["fib_2618"])),
-        ("Gamma zero", price_text(row["gamma_flip"])),
-    ]
-)
-st.markdown(" ".join(rule_badge(name, row, chain) for name in RULES))
-if view == "Signal levels":
-    st.altair_chart(price_chart(prices, row, settings.lookback), width="stretch")
-elif view == "TradingView":
-    tradingview_chart(selected, "D")
-elif chain is None or chain.empty:
-    st.info("No options data for this stock, so the exposure charts are unavailable.")
-else:
-    by_strike = options.exposure_by_strike(chain, row["close"])
-    delta_column, gamma_column = st.columns(2)
-    with delta_column:
-        st.markdown("**Delta exposure by strike**")
-        st.altair_chart(
-            strike_chart(by_strike, "call_dex", "put_dex", "Delta exposure ($M)", row["close"]),
-            width="stretch",
-        )
-    with gamma_column:
-        st.markdown("**Gamma exposure by strike**")
-        st.altair_chart(
-            strike_chart(by_strike, "call_gex", "put_gex", "Gamma exposure ($M per 1%)", row["close"]),
-            width="stretch",
-        )
-    st.caption("The dashed line marks the last close.")
