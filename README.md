@@ -115,20 +115,15 @@ Uses 2-minute candles from the regular session (09:30-16:00 New York time, or
 09:30-12:00 and 13:00-16:00 Hong Kong time for HKEX stocks). "Yesterday" is the
 previous session and "today" is the latest one in the data.
 
-| Rule | Check | Result |
-| ---- | ----- | ------ |
-| 1 | Target | Open above yesterday's close: target is yesterday's low + 2.618 x yesterday's range. Open below: yesterday's high - 2.618 x the range. No signal if the open is already at or beyond the target |
-| 2 | Gap | No signal if the open is more than 1% from yesterday's close |
-| 3 | Breakout ready | Today's high-to-low range is at most 1.5% of the open, counted from the first candle |
+The live day-trade page shows only the **0.786 setup** table below; the
+range-breakout signal table is hidden. The range-breakout setup can still be
+tested on the **Backtest** page, where its settings remain in the sidebar.
 
-**Signal** means rules 1 and 2 both allow a trade. **Breakout ready** is
-reported separately, and stocks with both are listed in a banner. The 1% and
-1.5% values are sidebar settings, and so is an optional wait after the open.
 While **Auto-fetch every 10 seconds** is on, intraday data is fetched again
 every 10 seconds; press **Scan** to apply new tickers or rule settings.
 
-**0.786 setup** is a separate setup, listed in its own table. It
-ignores the gap. The day high or low that price keeps testing sets the side:
+**0.786 setup** ignores the gap. The day high or low that price keeps testing
+sets the side:
 
 | | Long | Short |
 | - | ---- | ----- |
@@ -198,8 +193,15 @@ Replays a setup on past bars with the rule settings from the sidebar.
 | Target | Fib 1.618 | Fib 2.618 |
 | Otherwise | Held until stop or target | Closed at the last candle's open, 2 minutes before the market shuts (15:58 exchange time; 12:58 New York or 11:58 Hong Kong on half days) |
 
-- The day trade column is the **Range breakout** setup. Choose **0.786 setup** in
-  the sidebar to test that one instead, with the rules listed above. It fills at
+- The day trade column is the **Range breakout** setup. Its rules are: 1) Target:
+  open above yesterday's close projects yesterday's low + 2.618 x yesterday's
+  range (mirrored below), and no signal if the open is already at or beyond the
+  target. 2) Gap: no signal if the open is more than 1% from yesterday's close.
+  3) Breakout ready: today's high-to-low range is at most 1.5% of the open,
+  counted from the first candle. The trade enters on the first close outside
+  that narrow range, in the target direction, from the second candle on.
+- Choose **0.786 setup** in the sidebar to test that one instead, with the rules
+  listed above. It fills at
   the entry level, using levels from the candles before it, or at the open if price
   jumps across it. The entry candle can hit the stop but not the target. Entries
   whose Fib 1.618 target is not more than 1% beyond the fill price are skipped,

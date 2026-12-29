@@ -459,25 +459,11 @@ def range_chart(today, setup):
     return alt.layer(*candles(data, "time"), rules).resolve_scale(color="independent").properties(height=460)
 
 
-def intraday_chart(today, row):
-    data = today.reset_index()
-    data.columns = ["time"] + list(data.columns[1:])
-    rules = level_rules(
-        {
-            "Target 2.618": row["target"],
-            "Yesterday high": row["prev_high"],
-            "Yesterday low": row["prev_low"],
-            "Yesterday close": row["prev_close"],
-        }
-    )
-    return alt.layer(*candles(data, "time"), rules).resolve_scale(color="independent").properties(height=460)
-
-
 def day_section(source, tickers, settings, auto_refresh=False):
     st.title("Day-trade signals")
     st.caption(
         f"Source: {source}. 2-minute candles, regular session only. "
-        f"Signals are rule checks on {source} data, not trade recommendations."
+        f"0.786 setup signals are rule checks on {source} data, not trade recommendations."
     )
 
     results, setups, sessions, problems = {}, {}, {}, []
@@ -523,109 +509,34 @@ def day_section(source, tickers, settings, auto_refresh=False):
         icon=":material/schedule:",
     )
 
-    table = pd.DataFrame(
-        [
-            {
-                "Ticker": ticker,
-                "Signal": row["signal"],
-                "Direction": row["direction"] or "flat",
-                "Target 2.618": row["target"],
-                "Last": row["last"],
-                "Since open (%)": row["since_open_pct"],
-                "To target (%)": row["to_target_pct"],
-                "Open": row["open"],
-                "Yesterday close": row["prev_close"],
-                "Gap (%)": row["gap_pct"],
-                "Yesterday high": row["prev_high"],
-                "Yesterday low": row["prev_low"],
-                "Target hit at open": row["reached_at_open"],
-                "Candles": row["candles"],
-                "Range since open (%)": row["band_pct"],
-                "Breakout ready": row["breakout_ready"],
-            }
-            for ticker, row in results.items()
-        ]
-    )
-
-    metric_row(
-        "day_summary",
-        [
-            ("Stocks scanned", len(table)),
-            ("Signals", int(table["Signal"].sum())),
-            ("Ready to break out", int(table["Breakout ready"].sum())),
-            ("Signal and ready", int((table["Signal"] & table["Breakout ready"]).sum())),
-        ]
-    )
-
-    st.subheader("Signals", divider="gray")
-    with st.container(horizontal=True, gap="medium"):
-        only_signal = st.checkbox("Only stocks with a signal")
-        only_ready = st.checkbox("Only stocks ready to break out")
-        all_columns = st.toggle("Show all columns")
-    shown = table
-    if only_signal:
-        shown = shown[shown["Signal"]]
-    if only_ready:
-        shown = shown[shown["Breakout ready"]]
-    shown = shown.sort_values(["Breakout ready", "Signal", "Ticker"], ascending=[False, False, True])
-
-    ready = shown[shown["Breakout ready"] & shown["Signal"]]["Ticker"].tolist()
-    if ready:
-        st.success("Ready for breakout: " + ", ".join(ready), icon=":material/bolt:")
-
-    st.caption(f"{len(shown)} of {len(table)} stocks match")
-    st.dataframe(
-        shown.style.map(color_sign, subset=["Gap (%)", "To target (%)"])
-        .map(fill_move, subset=["Since open (%)"]),
-        hide_index=True,
-        width="stretch",
-        column_order=None if all_columns else [
-            "Ticker", "Signal", "Breakout ready", "Direction", "Last", "Since open (%)", "Target 2.618",
-            "To target (%)", "Gap (%)", "Range since open (%)", "Candles",
-        ],
-        column_config={"Ticker": PINNED} | {
-            name: st.column_config.NumberColumn(format="%.2f")
-            for name in (
-                "Target 2.618", "Last", "To target (%)", "Open", "Yesterday close", "Gap (%)",
-                "Yesterday high", "Yesterday low", "Range since open (%)",
-            )
-        } | {"Since open (%)": SINCE_OPEN},
-    )
     range_trade_table(setups, sessions, results)
 
     st.subheader("Stock detail", divider="gray")
     left, right = st.columns([1, 3], vertical_alignment="bottom")
-    selected = left.selectbox("Stock", shown["Ticker"].tolist() + sorted(set(results) - set(shown["Ticker"])))
+    selected = left.selectbox("Stock", list(setups))
     view = right.segmented_control(
-        "Chart", ["Signal levels", "0.786 setup", "TradingView"], default="Signal levels", required=True
+        "Chart", ["0.786 setup", "TradingView"], default="0.786 setup", required=True
     )
     row, setup = results[selected], setups[selected]
-    cards = [("Last", price_text(row["last"])), ("Since open", f"{row['since_open_pct']:+.2f}%")]
-    if view == "0.786 setup":
-        profit = predicted_profit_pct(setup)
-        loss = predicted_stop_loss_pct(setup)
-        cards += [
+    profit = predicted_profit_pct(setup)
+    loss = predicted_stop_loss_pct(setup)
+    metric_row(
+        "day_detail",
+        [
+            ("Last", price_text(row["last"])),
+            ("Since open", f"{row['since_open_pct']:+.2f}%"),
             ("Status", range_status(sessions[selected], setup)),
             (f"{(setup['side'] or '')} entry 0.786".strip().capitalize(), price_text(setup["entry"])),
             ("Target 1.618", price_text(setup["target"])),
             ("Predicted profit", "n/a" if profit is None else f"{profit:.2f}%"),
             ("Stop 0.2", price_text(setup["stop"])),
             ("Predicted stop loss", "n/a" if loss is None else f"{loss:.2f}%"),
-        ]
-    else:
-        cards += [
-            ("Direction", (row["direction"] or "flat").capitalize()),
-            ("Target 2.618", price_text(row["target"])),
-            ("Gap at open", f"{row['gap_pct']:+.2f}%"),
-            (f"Range over {row['candles']} candles", f"{row['band_pct']:.2f}%"),
-        ]
-    metric_row("day_detail", cards)
+        ],
+    )
     if view == "TradingView":
         tradingview_chart(selected, "1")
-    elif view == "0.786 setup":
-        st.altair_chart(range_chart(sessions[selected], setup), width="stretch")
     else:
-        st.altair_chart(intraday_chart(sessions[selected], row), width="stretch")
+        st.altair_chart(range_chart(sessions[selected], setup), width="stretch")
 
 
 @st.cache_data(ttl=3600, show_spinner=False)
@@ -1029,13 +940,16 @@ with st.sidebar:
                             "Gamma-zero warning distance (%)", 0.5, 10.0, 3.0, 0.5
                         )
             else:
+                max_gap_pct, max_band_pct = 1.0, 1.5
                 with st.expander("Day-trade rules"):
-                    max_gap_pct = st.slider("Maximum open gap from yesterday's close (%)", 0.1, 5.0, 1.0, 0.1)
+                    if backtesting:
+                        max_gap_pct = st.slider("Maximum open gap from yesterday's close (%)", 0.1, 5.0, 1.0, 0.1)
                     min_candles = st.slider(
                         "Candles to wait after the open (2-minute)", 1, 120, 1,
                         help="1 means no wait: everything counts from the first candle of the day.",
                     )
-                    max_band_pct = st.slider("Maximum range since the open (%)", 0.2, 5.0, 1.5, 0.1)
+                    if backtesting:
+                        max_band_pct = st.slider("Maximum range since the open (%)", 0.2, 5.0, 1.5, 0.1)
                     min_touches = st.slider("0.786 setup: touches of the day high or low (at least)", 2, 8, 3)
                     touch_zone_pct = st.slider("0.786 setup: touch distance (% of today's range)", 2.0, 20.0, 10.0, 1.0)
             st.form_submit_button("Run backtest" if backtesting else "Scan", type="primary", width="stretch")
