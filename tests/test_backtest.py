@@ -188,6 +188,22 @@ class MassiveHistoryTest(unittest.TestCase):
 
         self.assertEqual(MassiveProvider(fetch=fetch).intraday("AAPL", 90)["Close"].tolist(), [1, 2])
 
+    def test_bars_report_loading_progress_per_page(self):
+        def bar(stamp, close):
+            millis = int(pd.Timestamp(stamp, tz="America/New_York").timestamp() * 1000)
+            return {"t": millis, "o": close, "h": close, "l": close, "c": close, "v": 5}
+
+        def fetch(url, params):
+            if url == "next":
+                return {"results": [bar("2026-12-23 09:30", 2)]}
+            return {"results": [bar("2026-12-22 09:30", 1)], "next_url": "next"}
+
+        pages = []
+        MassiveProvider(fetch=fetch).intraday(
+            "AAPL", 90, progress=lambda loaded, page: pages.append((loaded, page))
+        )
+        self.assertEqual(pages, [(1, 1), (2, 2)])
+
 
 if __name__ == "__main__":
     unittest.main()

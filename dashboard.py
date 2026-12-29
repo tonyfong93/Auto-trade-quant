@@ -558,18 +558,71 @@ def day_section(source, tickers, settings, auto_refresh=False):
         st.altair_chart(range_chart(sessions[selected], setup), width="stretch")
 
 
-@st.cache_data(ttl=3600, show_spinner=False)
+_LOADING = {}
+_CACHE_TTL = 3600
+
+
+def _session_cache(name):
+    """Return the live entries of one session cache, dropping expired ones."""
+    cache = st.session_state.setdefault("backtest_cache", {}).setdefault(name, {})
+    now = time.time()
+    for key in [key for key, (stamp, _) in cache.items() if now - stamp > _CACHE_TTL]:
+        del cache[key]
+    return cache
+
+
+def _loading_progress(loaded, page):
+    """Report paged data loading in the backtest progress bar."""
+    bar = _LOADING.get("bar")
+    if bar is None:
+        return
+    estimate = max(_LOADING["estimate"], 1)
+    fraction = min(loaded / estimate, 0.98)
+    bar.progress(
+        _LOADING["base"] + _LOADING["span"] * fraction,
+        text=(
+            f"Loading {_LOADING['ticker']} from {_LOADING['source']}: "
+            f"page {page}, {loaded:,} bars"
+        ),
+    )
+
+
+def _backtest_data(source, ticker, setup, days):
+    """Load prices or intraday bars once per session, reporting progress."""
+    cache = _session_cache("data")
+    key = (source, ticker, setup, days)
+    if key not in cache:
+        provider = PROVIDERS[source]
+        if setup == "Day trade":
+            value = provider.intraday(ticker, days, progress=_loading_progress)
+        else:
+            value = provider.prices(ticker, days, progress=_loading_progress)
+        cache[key] = (time.time(), value)
+    return cache[key][1]
+
+
 def run_backtest(source, ticker, setup, settings, days, cost_pct, range_trade):
-    """Return (trades, first bar, last bar) for one ticker."""
-    provider = PROVIDERS[source]
-    if setup == "Day trade":
-        bars = provider.intraday(ticker, days)
-        return backtest_day(ticker, bars, settings, cost_pct, range_trade=range_trade), bars.index[0], bars.index[-1]
-    prices = provider.prices(ticker, days)
-    if len(prices) <= settings.lookback + 1:
-        raise ValueError("not enough price history for this lookback")
-    trades = backtest_swing(ticker, prices, settings, cost_pct)
-    return trades, prices.index[settings.lookback], prices.index[-1]
+    """Return (trades, first bar, last bar) for one ticker, cached in session."""
+    cache = _session_cache("results")
+    key = (source, ticker, setup, settings, days, cost_pct, range_trade)
+    if key not in cache:
+        data = _backtest_data(source, ticker, setup, days)
+        if setup == "Day trade":
+            value = (
+                backtest_day(ticker, data, settings, cost_pct, range_trade=range_trade),
+                data.index[0],
+                data.index[-1],
+            )
+        else:
+            if len(data) <= settings.lookback + 1:
+                raise ValueError("not enough price history for this lookback")
+            value = (
+                backtest_swing(ticker, data, settings, cost_pct),
+                data.index[settings.lookback],
+                data.index[-1],
+            )
+        cache[key] = (time.time(), value)
+    return cache[key][1]
 
 
 def backtest_section(
@@ -600,6 +653,24 @@ def backtest_section(
     trades, periods, problems = [], [], []
     progress = st.progress(0.0, text="Running backtest")
     for position, ticker in enumerate(tickers, start=1):
+        _LOADING.clear()
+        _LOADING.update(
+            {
+                "bar": progress,
+                "base": (position - 1) / len(tickers),
+                "span": 1 / len(tickers),
+                "ticker": ticker,
+                "source": source,
+                # Massive returns pre- and post-market bars too: about 480 a day;
+                # the other sources return regular-session bars only.
+                "estimate": (
+                    max(days * 5 // 7 * (480 if source == "Massive" else 195), 1)
+                    if setup == "Day trade"
+                    else 1
+                ),
+            }
+        )
+        progress.progress((position - 1) / len(tickers), text=f"Loading {ticker} from {source}...")
         try:
             found, first, last = run_backtest(
                 source, ticker, setup, settings, days, cost_pct, range_trade
@@ -608,6 +679,8 @@ def backtest_section(
             periods.append((first, last))
         except Exception as error:
             problems.append(f"{ticker}: {error}")
+        finally:
+            _LOADING.clear()
         progress.progress(position / len(tickers), text=f"Tested {ticker}")
     progress.empty()
 
@@ -923,14 +996,28 @@ with st.sidebar:
             )
             if backtesting:
                 if setup == "Day trade":
-                    # Longbridge keeps years of minute bars; the others cap out much sooner.
-                    history_max = 1095 if source == "Longbridge" else 365
-                    history_days = st.slider("History (calendar days)", 10, history_max, 59)
-                    st.caption(
-                        "Yahoo has at most 59 days of 2-minute candles, Tradier about 19. "
-                        "Longbridge keeps 3 years of HKEX minute bars (8 years from HKD 80,000 in assets); "
-                        "finished weeks stay cached, so 3 years takes about 2 minutes to fetch the first time."
+                    # Massive and Longbridge keep years of minute bars; the others cap out sooner.
+                    history_limits = {
+                        "Massive": 365 * 5,
+                        "Yahoo Finance": 59,
+                        "Tradier": 19,
+                        "Demo (synthetic)": 365,
+                        "Longbridge": 1095,
+                    }
+                    history_max = history_limits.get(source, 365)
+                    history_default = 365 if source == "Massive" else min(59, history_max)
+                    history_days = st.slider(
+                        "History (calendar days)", 10, history_max, history_default
                     )
+                    if source == "Massive":
+                        st.caption("Massive Stocks Starter includes 5 years of 2-minute candles.")
+                    elif source == "Longbridge":
+                        st.caption(
+                            "Longbridge keeps 3 years of HKEX minute bars (8 years from HKD 80,000 in assets); "
+                            "finished weeks stay cached, so 3 years takes about 2 minutes to fetch the first time."
+                        )
+                    else:
+                        st.caption("Yahoo has at most 59 days of 2-minute candles, Tradier about 19.")
                 else:
                     history_days = 365 * st.slider("History (years)", 1, 10, 5)
                 cost_pct = st.number_input("Cost per round trip (%)", 0.0, 2.0, 0.05, 0.01)

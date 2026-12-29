@@ -82,7 +82,7 @@ class YahooProvider:
 
     name = "Yahoo Finance"
 
-    def prices(self, ticker, days=365, fresh=False):
+    def prices(self, ticker, days=365, fresh=False, progress=None):
         import yfinance as yf
 
         frame = yf.Ticker(ticker).history(
@@ -92,7 +92,7 @@ class YahooProvider:
             raise ValueError("no price data")
         return frame[["Open", "High", "Low", "Close", "Volume"]].dropna()
 
-    def intraday(self, ticker, days=7, fresh=False):
+    def intraday(self, ticker, days=7, fresh=False, progress=None):
         import yfinance as yf
 
         # Yahoo only serves 2-minute bars for the last 60 days.
@@ -164,7 +164,7 @@ class TradierProvider:
                 raise ValueError("Tradier rejected the token (check TRADIER_SANDBOX)") from None
             raise ValueError(f"Tradier returned HTTP {error.code}") from None
 
-    def prices(self, ticker, days=365, fresh=False):
+    def prices(self, ticker, days=365, fresh=False, progress=None):
         today = date.today()
         payload = self._fetch(
             "/markets/history",
@@ -185,7 +185,7 @@ class TradierProvider:
         )[["Open", "High", "Low", "Close", "Volume"]]
         return frame.apply(pd.to_numeric, errors="coerce").dropna().sort_index()
 
-    def intraday(self, ticker, days=7, fresh=False):
+    def intraday(self, ticker, days=7, fresh=False, progress=None):
         today = date.today()
         days = min(days, 19)  # Tradier keeps about 20 days of 1-minute bars.
         payload = self._fetch(
@@ -285,17 +285,19 @@ class MassiveProvider:
                 raise NotEntitledError("Massive rate limit reached") from None
             raise ValueError(f"Massive returned HTTP {error.code}") from None
 
-    def _bars(self, url, params):
+    def _bars(self, url, params, progress=None):
         results = []
-        for _ in range(self.max_pages):
+        for page in range(1, self.max_pages + 1):
             payload = self._fetch(url, params)
             results.extend(payload.get("results") or [])
             url, params = payload.get("next_url"), None
+            if progress:
+                progress(len(results), page)
             if not url:
                 break
         return results
 
-    def prices(self, ticker, days=365, fresh=False):
+    def prices(self, ticker, days=365, fresh=False, progress=None):
         today = date.today()
         start = (today - timedelta(days=days)).isoformat()
         symbol = urllib.parse.quote(ticker, safe="")
@@ -303,6 +305,7 @@ class MassiveProvider:
             results = self._bars(
                 f"{self._base_url()}/v2/aggs/ticker/{symbol}/range/1/day/{start}/{today.isoformat()}",
                 {"adjusted": "true", "sort": "asc", "limit": 5000},
+                progress,
             )
         except NotEntitledError:
             return self._fallback.prices(ticker, days, fresh=fresh)
@@ -315,7 +318,7 @@ class MassiveProvider:
         )[["Open", "High", "Low", "Close", "Volume"]]
         return frame.apply(pd.to_numeric, errors="coerce").dropna().sort_index()
 
-    def intraday(self, ticker, days=7, fresh=False):
+    def intraday(self, ticker, days=7, fresh=False, progress=None):
         today = date.today()
         start = (today - timedelta(days=days)).isoformat()
         symbol = urllib.parse.quote(ticker, safe="")
@@ -323,6 +326,7 @@ class MassiveProvider:
             results = self._bars(
                 f"{self._base_url()}/v2/aggs/ticker/{symbol}/range/2/minute/{start}/{today.isoformat()}",
                 {"adjusted": "true", "sort": "asc", "limit": 50000},
+                progress,
             )
         except NotEntitledError:
             return self._fallback.intraday(ticker, days, fresh=fresh)
@@ -552,7 +556,9 @@ class LongbridgeProvider:
         self._cache[key] = (now, frame)
         return frame
 
-    def _history(self, symbol, period_name, start, end, chunk_days, tz, ttl, fresh=False):
+    def _history(
+        self, symbol, period_name, start, end, chunk_days, tz, ttl, fresh=False, progress=None
+    ):
         """Every bar between two dates, in end-aligned windows that stay cached.
 
         Windows line up from the latest date backwards, so widening a range
@@ -564,15 +570,17 @@ class LongbridgeProvider:
             period, adjust = Period.Min_2, AdjustType.NoAdjust
         else:
             period, adjust = Period.Day, AdjustType.ForwardAdjust
-        frames, cursor = [], end
+        frames, cursor, loaded = [], end, 0
         while cursor >= start:
             window_start = cursor - timedelta(days=chunk_days - 1)
-            frames.append(
-                self._window(
-                    symbol, period_name, period, adjust, window_start, cursor, tz, ttl, end,
-                    fresh=fresh,
-                )
+            frame = self._window(
+                symbol, period_name, period, adjust, window_start, cursor, tz, ttl, end,
+                fresh=fresh,
             )
+            frames.append(frame)
+            loaded += len(frame)
+            if progress:
+                progress(loaded, len(frames))
             cursor = window_start - timedelta(days=1)
         frames = [frame for frame in frames if not frame.empty]
         if not frames:
@@ -581,7 +589,7 @@ class LongbridgeProvider:
         frame = frame[~frame.index.duplicated(keep="last")]
         return frame[frame.index >= pd.Timestamp(start)][OHLCV]
 
-    def prices(self, ticker, days=365, fresh=False):
+    def prices(self, ticker, days=365, fresh=False, progress=None):
         symbol = longbridge_symbol(ticker)
         tz = market_timezone(ticker)
         end = datetime.now(ZoneInfo(tz)).date()
@@ -589,7 +597,8 @@ class LongbridgeProvider:
 
         def build():
             frame = self._history(
-                symbol, "1d", start, end, self.daily_chunk_days, tz, self.daily_ttl, fresh=fresh
+                symbol, "1d", start, end, self.daily_chunk_days, tz, self.daily_ttl,
+                fresh=fresh, progress=progress,
             )
             frame.index = frame.index.normalize()
             frame = frame[~frame.index.duplicated(keep="last")]
@@ -599,7 +608,7 @@ class LongbridgeProvider:
 
         return self._cached((symbol, "1d", start, end), self.daily_ttl, build, fresh=fresh)
 
-    def intraday(self, ticker, days=7, fresh=False):
+    def intraday(self, ticker, days=7, fresh=False, progress=None):
         symbol = longbridge_symbol(ticker)
         tz = market_timezone(ticker)
         end = datetime.now(ZoneInfo(tz)).date()
@@ -608,7 +617,7 @@ class LongbridgeProvider:
         def build():
             frame = self._history(
                 symbol, "2m", start, end, self.intraday_chunk_days, tz, self.intraday_ttl,
-                fresh=fresh,
+                fresh=fresh, progress=progress,
             )
             frame = regular_session(frame, tz)
             if frame.empty:
@@ -631,7 +640,7 @@ class DemoProvider:
     def _rng(self, ticker, salt):
         return np.random.default_rng(zlib.crc32(f"{ticker}:{salt}".encode()))
 
-    def prices(self, ticker, days=365, fresh=False):
+    def prices(self, ticker, days=365, fresh=False, progress=None):
         rng = self._rng(ticker, "prices")
         bars = round(days * 252 / 365)
         level = rng.uniform(20, 300)
@@ -654,7 +663,7 @@ class DemoProvider:
             index=pd.bdate_range(end=pd.Timestamp(date.today()), periods=bars),
         )
 
-    def intraday(self, ticker, days=7, fresh=False):
+    def intraday(self, ticker, days=7, fresh=False, progress=None):
         rng = self._rng(ticker, "intraday")
         end = pd.Timestamp(date.today())
         sessions = pd.bdate_range(end=end, periods=2 if days <= 7 else days * 5 // 7)

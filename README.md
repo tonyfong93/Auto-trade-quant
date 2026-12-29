@@ -215,7 +215,9 @@ Replays a setup on past bars with the rule settings from the sidebar.
 - Wall attempts and delta (rules 3 and 4) are not tested, because the data
   sources here provide no past open interest.
 - Yahoo has about 60 days of 2-minute candles and Tradier about 20 days.
-  Massive history depends on the plan. Longbridge has 3 years of HKEX minute
+  Massive Stocks Starter has 5 years: the day-trade history slider follows the
+  chosen source, and the progress bar shows the page and bar count while Massive
+  loads the candles. Longbridge has 3 years of HKEX minute
   history (8 years from HKD 80,000 in assets), so its day-trade history slider
   goes up to 1095 days; requests are made in weekly date windows so each stays
   under the 1000 bar limit. Finished weekly windows stay cached, so widening
