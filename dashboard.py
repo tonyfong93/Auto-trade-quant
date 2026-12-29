@@ -28,6 +28,8 @@ from screener.rangetrade import (
     MIN_TARGET_PROFIT_PCT,
     find_range_trade,
     meets_target_minimum,
+    predicted_profit_pct,
+    predicted_stop_loss_pct,
     target_profit_pct,
 )
 from screener.signals import RULES, Settings, evaluate
@@ -376,7 +378,8 @@ def range_trade_table(setups, sessions, results):
                 "Ticker": ticker,
                 "Side": side_text(setup),
                 "Status": range_status(sessions[ticker], setup),
-                "Predicted profit (%)": target_profit_pct(setup),
+                "Predicted profit (%)": predicted_profit_pct(setup),
+                "Predicted stop loss (%)": predicted_stop_loss_pct(setup),
                 "High touches": setup["high_touches"],
                 "Low touches": setup["low_touches"],
                 "Last": results[ticker]["last"],
@@ -412,16 +415,26 @@ def range_trade_table(setups, sessions, results):
         )
     skipped = f"Skipped (target {MIN_TARGET_PROFIT_PCT:g}% or less)"
     table["idle"] = table["Status"].isin(["Not ready", skipped])
+    shown = table.sort_values(["idle", "Ticker"]).drop(columns="idle")
+    profit_columns = ["Predicted profit (%)", "Predicted stop loss (%)"]
     st.dataframe(
-        table.sort_values(["idle", "Ticker"]).drop(columns="idle"),
+        shown.style.map(fill_move, subset=profit_columns),
         hide_index=True,
         width="stretch",
         column_config={
             "Ticker": PINNED,
             "Predicted profit (%)": st.column_config.NumberColumn(
                 format="%.2f%%",
-                help="Predicted gain from the planned 0.786 entry, or the actual fill once "
-                "reached, to the 1.618 target. Signals need more than 1%.",
+                help="Predicted gain to the 1.618 target from the planned 0.786 entry, or "
+                "the actual fill once reached. Before a side is ready, this previews the "
+                "average of the long and short potential profits for the current range. "
+                "Signals need more than 1%.",
+            ),
+            "Predicted stop loss (%)": st.column_config.NumberColumn(
+                format="%.2f%%",
+                help="Predicted loss to the 0.2 stop from the planned 0.786 entry, or the "
+                "actual fill once reached. Before a side is ready, this previews the "
+                "average of the long and short potential losses for the current range.",
             ),
         }
         | {
@@ -589,13 +602,15 @@ def day_section(source, tickers, settings, auto_refresh=False):
     row, setup = results[selected], setups[selected]
     cards = [("Last", price_text(row["last"])), ("Since open", f"{row['since_open_pct']:+.2f}%")]
     if view == "0.786 setup":
-        profit = target_profit_pct(setup)
+        profit = predicted_profit_pct(setup)
+        loss = predicted_stop_loss_pct(setup)
         cards += [
             ("Status", range_status(sessions[selected], setup)),
             (f"{(setup['side'] or '')} entry 0.786".strip().capitalize(), price_text(setup["entry"])),
             ("Target 1.618", price_text(setup["target"])),
             ("Predicted profit", "n/a" if profit is None else f"{profit:.2f}%"),
             ("Stop 0.2", price_text(setup["stop"])),
+            ("Predicted stop loss", "n/a" if loss is None else f"{loss:.2f}%"),
         ]
     else:
         cards += [

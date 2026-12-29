@@ -84,16 +84,75 @@ def find_range_trade(today, settings, end=None):
     return range_setup(highs, lows, settings)
 
 
+def _setup_price(setup):
+    return setup["fill_price"] if setup["fill"] is not None else setup["entry"]
+
+
 def target_profit_pct(setup):
     """Gain from the actual fill (or planned entry) to the 1.618 target, in percent."""
-    price = setup["fill_price"] if setup["fill"] is not None else setup["entry"]
+    price = _setup_price(setup)
     if setup["side"] is None or price is None or setup["target"] is None:
         return None
     sign = 1 if setup["side"] == "long" else -1
     return (setup["target"] - price) * sign / price * 100.0
 
 
+def stop_loss_pct(setup):
+    """Loss from the actual fill (or planned entry) to the 0.2 stop, in percent."""
+    price = _setup_price(setup)
+    if setup["side"] is None or price is None or setup["stop"] is None:
+        return None
+    sign = 1 if setup["side"] == "long" else -1
+    return (setup["stop"] - price) * sign / price * 100.0
+
+
 def meets_target_minimum(setup):
     """Whether the 1.618 target is more than 1% beyond the fill or planned entry."""
     profit = target_profit_pct(setup)
     return profit is not None and profit > MIN_TARGET_PROFIT_PCT
+
+
+def predicted_profit_pct(setup):
+    """Profit to the 1.618 target, with a preview before the side is chosen.
+
+    Ready setups use the actual fill or planned 0.786 entry. Before a side is
+    chosen, the average of the long and short 0.786 potential profits gives a
+    preview for the current day's range.
+    """
+    profit = target_profit_pct(setup)
+    if profit is not None:
+        return profit
+    top, bottom = setup["day_high"], setup["day_low"]
+    size = top - bottom
+    if size <= 0:
+        return None
+    long_entry = bottom + size * ENTRY
+    short_entry = top - size * ENTRY
+    if long_entry <= 0 or short_entry <= 0:
+        return None
+    long_profit = size * (TARGET - ENTRY) / long_entry * 100.0
+    short_profit = size * (TARGET - ENTRY) / short_entry * 100.0
+    return (long_profit + short_profit) / 2.0
+
+
+def predicted_stop_loss_pct(setup):
+    """Loss to the 0.2 stop, with a preview before the side is chosen.
+
+    Ready setups use the actual fill or planned 0.786 entry. Before a side is
+    chosen, the average of the long and short potential losses gives a preview
+    for the current day's range.
+    """
+    loss = stop_loss_pct(setup)
+    if loss is not None:
+        return loss
+    top, bottom = setup["day_high"], setup["day_low"]
+    size = top - bottom
+    if size <= 0:
+        return None
+    long_entry = bottom + size * ENTRY
+    short_entry = top - size * ENTRY
+    if long_entry <= 0 or short_entry <= 0:
+        return None
+    long_loss = -size * (ENTRY - STOP) / long_entry * 100.0
+    short_loss = -size * (ENTRY - STOP) / short_entry * 100.0
+    return (long_loss + short_loss) / 2.0

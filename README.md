@@ -151,7 +151,11 @@ planned entry, or beyond the actual fill once the entry is reached. This is the
 same rule the 0.786 backtest uses. Setups whose target is too close are marked
 **Skipped** instead of being signalled. **Predicted profit (%)** shows the
 profit available to the target at the planned entry or actual fill, and the
-0.786 signal banners show each signal's predicted profit.
+0.786 signal banners show each signal's predicted profit. **Predicted stop
+loss (%)** shows the negative move to the Fib 0.2 stop; profit cells are shaded
+green and stop-loss cells red. Before a side is ready, the table previews the
+average of the long and short potential profits and losses for the current
+day's range.
 
 Close every day trade before the market shuts, whether or not it hit the target.
 The page shows this reminder; it does not close trades for you.

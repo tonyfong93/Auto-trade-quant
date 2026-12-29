@@ -12,7 +12,10 @@ from screener.rangetrade import (  # noqa: E402
     MIN_TARGET_PROFIT_PCT,
     find_range_trade,
     meets_target_minimum,
+    predicted_profit_pct,
+    predicted_stop_loss_pct,
     range_setup,
+    stop_loss_pct,
     target_profit_pct,
 )
 
@@ -158,6 +161,57 @@ class RangeTradeTest(unittest.TestCase):
         not_ready = find_range_trade(day([100, 100, 100]), self.settings)
         self.assertIsNone(target_profit_pct(not_ready))
         self.assertFalse(meets_target_minimum(not_ready))
+
+    def test_predicted_profit_previews_both_sides_until_ready(self):
+        setup = find_range_trade(day([100, 110, 100]), self.settings)
+        self.assertIsNone(setup["side"])
+        self.assertIsNone(target_profit_pct(setup))
+        long_entry = 100 + 10 * 0.786
+        long_profit = (100 + 10 * 1.618 - long_entry) / long_entry * 100
+        short_entry = 110 - 10 * 0.786
+        short_profit = (short_entry - (110 - 10 * 1.618)) / short_entry * 100
+        self.assertAlmostEqual(
+            predicted_profit_pct(setup), (long_profit + short_profit) / 2
+        )
+
+        # Once the side is known, the predicted profit is the actual setup profit.
+        large = find_range_trade(day(HIGH_TESTS), self.settings)
+        self.assertEqual(predicted_profit_pct(large), target_profit_pct(large))
+
+        flat = find_range_trade(day([100, 100]), self.settings)
+        self.assertIsNone(predicted_profit_pct(flat))
+
+    def test_predicted_stop_loss_for_ready_and_preview_setups(self):
+        long_setup = find_range_trade(day(HIGH_TESTS), self.settings)
+        self.assertEqual(long_setup["side"], "long")
+        self.assertAlmostEqual(
+            stop_loss_pct(long_setup),
+            (long_setup["stop"] - long_setup["entry"]) / long_setup["entry"] * 100.0,
+        )
+        self.assertLess(stop_loss_pct(long_setup), 0)
+        self.assertEqual(
+            predicted_stop_loss_pct(long_setup), stop_loss_pct(long_setup)
+        )
+
+        short_setup = find_range_trade(day(LOW_TESTS), self.settings)
+        self.assertEqual(short_setup["side"], "short")
+        self.assertAlmostEqual(
+            stop_loss_pct(short_setup),
+            (short_setup["entry"] - short_setup["stop"]) / short_setup["entry"] * 100.0,
+        )
+        self.assertLess(stop_loss_pct(short_setup), 0)
+
+        preview = find_range_trade(day([100, 110, 100]), self.settings)
+        self.assertIsNone(preview["side"])
+        self.assertIsNone(stop_loss_pct(preview))
+        long_entry = 100 + 10 * 0.786
+        long_loss = -(10 * (0.786 - 0.2)) / long_entry * 100
+        short_entry = 110 - 10 * 0.786
+        short_loss = -(10 * (0.786 - 0.2)) / short_entry * 100
+        self.assertAlmostEqual(
+            predicted_stop_loss_pct(preview), (long_loss + short_loss) / 2
+        )
+        self.assertIsNone(predicted_stop_loss_pct(find_range_trade(day([100, 100]), self.settings)))
 
     def test_target_minimum_is_strictly_more_than_one_percent(self):
         setup = {"side": "long", "entry": 100.0, "target": 101.0, "fill": None, "fill_price": None}
