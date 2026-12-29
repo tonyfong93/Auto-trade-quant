@@ -149,8 +149,9 @@ reached, then stay fixed.
 A live 0.786 signal needs the Fib 1.618 target to be more than 1% beyond the
 planned entry, or beyond the actual fill once the entry is reached. This is the
 same rule the 0.786 backtest uses. Setups whose target is too close are marked
-**Skipped** instead of being signalled, and **Target profit (%)** shows the
-profit available to the target at the planned entry or actual fill.
+**Skipped** instead of being signalled. **Predicted profit (%)** shows the
+profit available to the target at the planned entry or actual fill, and the
+0.786 signal banners show each signal's predicted profit.
 
 Close every day trade before the market shuts, whether or not it hit the target.
 The page shows this reminder; it does not close trades for you.

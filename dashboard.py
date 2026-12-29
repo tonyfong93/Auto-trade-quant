@@ -376,7 +376,7 @@ def range_trade_table(setups, sessions, results):
                 "Ticker": ticker,
                 "Side": side_text(setup),
                 "Status": range_status(sessions[ticker], setup),
-                "Target profit (%)": target_profit_pct(setup),
+                "Predicted profit (%)": target_profit_pct(setup),
                 "High touches": setup["high_touches"],
                 "Low touches": setup["low_touches"],
                 "Last": results[ticker]["last"],
@@ -389,18 +389,25 @@ def range_trade_table(setups, sessions, results):
             for ticker, setup in setups.items()
         ]
     )
-    named = table["Ticker"] + " (" + table["Side"].str.lower() + ")"
-    waiting = named[table["Status"] == "Wait for entry"].tolist()
-    reached = named[table["Status"] == "Entry reached"].tolist()
-    if waiting:
+    def signal_text(status):
+        rows = table[table["Status"] == status]
+        return ", ".join(
+            f"{ticker} ({side.lower()}, predicted profit {profit:.2f}%)"
+            for ticker, side, profit in zip(
+                rows["Ticker"], rows["Side"], rows["Predicted profit (%)"]
+            )
+        )
+
+    if (table["Status"] == "Wait for entry").any():
         st.success(
             f"Ready, wait for the 0.786 entry (target >{MIN_TARGET_PROFIT_PCT:g}%): "
-            + ", ".join(waiting),
+            + signal_text("Wait for entry"),
             icon=":material/notifications:",
         )
-    if reached:
+    if (table["Status"] == "Entry reached").any():
         st.success(
-            f"0.786 entry reached (target >{MIN_TARGET_PROFIT_PCT:g}%): " + ", ".join(reached),
+            f"0.786 entry reached (target >{MIN_TARGET_PROFIT_PCT:g}%): "
+            + signal_text("Entry reached"),
             icon=":material/bolt:",
         )
     skipped = f"Skipped (target {MIN_TARGET_PROFIT_PCT:g}% or less)"
@@ -411,10 +418,10 @@ def range_trade_table(setups, sessions, results):
         width="stretch",
         column_config={
             "Ticker": PINNED,
-            "Target profit (%)": st.column_config.NumberColumn(
+            "Predicted profit (%)": st.column_config.NumberColumn(
                 format="%.2f%%",
-                help="Gain from the planned 0.786 entry, or the actual fill once reached, "
-                "to the 1.618 target. Signals need more than 1%.",
+                help="Predicted gain from the planned 0.786 entry, or the actual fill once "
+                "reached, to the 1.618 target. Signals need more than 1%.",
             ),
         }
         | {
@@ -587,7 +594,7 @@ def day_section(source, tickers, settings, auto_refresh=False):
             ("Status", range_status(sessions[selected], setup)),
             (f"{(setup['side'] or '')} entry 0.786".strip().capitalize(), price_text(setup["entry"])),
             ("Target 1.618", price_text(setup["target"])),
-            ("Target profit", "n/a" if profit is None else f"{profit:.2f}%"),
+            ("Predicted profit", "n/a" if profit is None else f"{profit:.2f}%"),
             ("Stop 0.2", price_text(setup["stop"])),
         ]
     else:
