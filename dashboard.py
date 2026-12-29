@@ -26,6 +26,7 @@ from screener.data import HK_TZ, MARKET_TZ, PROVIDERS, market_timezone
 from screener.daytrade import DaySettings, evaluate_day, since_open_pct, split_sessions
 from screener.rangetrade import (
     MIN_TARGET_PROFIT_PCT,
+    entry_price,
     find_range_trade,
     meets_target_minimum,
     predicted_profit_pct,
@@ -394,17 +395,35 @@ def range_trade_table(setups, sessions, results):
     )
     def signal_text(status):
         rows = table[table["Status"] == status]
-        return ", ".join(
-            f"{ticker} ({side.lower()}, predicted profit {profit:.2f}%)"
-            for ticker, side, profit in zip(
-                rows["Ticker"], rows["Side"], rows["Predicted profit (%)"]
+        items = []
+        for ticker, side, profit in zip(
+            rows["Ticker"], rows["Side"], rows["Predicted profit (%)"]
+        ):
+            setup = setups[ticker]
+            action = "BUY" if side == "Long" else "SHORT"
+            touches = (
+                f"{setup['high_touches']} high touches"
+                if side == "Long"
+                else f"{setup['low_touches']} low touches"
             )
-        )
+            price = entry_price(setup)
+            if status == "Entry reached":
+                items.append(
+                    f"{ticker}: CAN {action} NOW at {price:,.2f} "
+                    f"({touches}, predicted profit {profit:.2f}%)"
+                )
+            else:
+                items.append(
+                    f"{ticker}: READY TO {action} ({touches}), "
+                    f"wait for entry at {price:,.2f} "
+                    f"(predicted profit {profit:.2f}%)"
+                )
+        return "; ".join(items)
 
     if (table["Status"] == "Wait for entry").any():
         st.success(
-            f"Ready, wait for the 0.786 entry (target >{MIN_TARGET_PROFIT_PCT:g}%): "
-            + signal_text("Wait for entry"),
+            f"Ready to buy or short, wait for the 0.786 entry "
+            f"(target >{MIN_TARGET_PROFIT_PCT:g}%): " + signal_text("Wait for entry"),
             icon=":material/notifications:",
         )
     if (table["Status"] == "Entry reached").any():

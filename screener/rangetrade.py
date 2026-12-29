@@ -84,13 +84,14 @@ def find_range_trade(today, settings, end=None):
     return range_setup(highs, lows, settings)
 
 
-def _setup_price(setup):
+def entry_price(setup):
+    """Actual fill price once the entry is reached, otherwise the planned 0.786 entry."""
     return setup["fill_price"] if setup["fill"] is not None else setup["entry"]
 
 
 def target_profit_pct(setup):
     """Gain from the actual fill (or planned entry) to the 1.618 target, in percent."""
-    price = _setup_price(setup)
+    price = entry_price(setup)
     if setup["side"] is None or price is None or setup["target"] is None:
         return None
     sign = 1 if setup["side"] == "long" else -1
@@ -99,7 +100,7 @@ def target_profit_pct(setup):
 
 def stop_loss_pct(setup):
     """Loss from the actual fill (or planned entry) to the 0.2 stop, in percent."""
-    price = _setup_price(setup)
+    price = entry_price(setup)
     if setup["side"] is None or price is None or setup["stop"] is None:
         return None
     sign = 1 if setup["side"] == "long" else -1

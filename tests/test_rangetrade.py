@@ -10,6 +10,7 @@ from screener.backtest import backtest_range_session  # noqa: E402
 from screener.daytrade import DaySettings  # noqa: E402
 from screener.rangetrade import (  # noqa: E402
     MIN_TARGET_PROFIT_PCT,
+    entry_price,
     find_range_trade,
     meets_target_minimum,
     predicted_profit_pct,
@@ -233,6 +234,7 @@ class RangeTradeTest(unittest.TestCase):
             today.iloc[10, 2] = min(open_price, today.iloc[10, 3])
             setup = find_range_trade(today, self.settings)
             self.assertEqual((setup["fill"], setup["fill_price"]), (10, open_price))
+            self.assertEqual(entry_price(setup), open_price)
             self.assertEqual(meets_target_minimum(setup), taken, open_price)
             self.assertAlmostEqual(
                 target_profit_pct(setup),
