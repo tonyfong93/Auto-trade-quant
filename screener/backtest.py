@@ -20,6 +20,7 @@ TRADE_COLUMNS = [
     "ticker", "side", "entry_time", "entry", "stop", "target",
     "exit_time", "exit", "reason", "return_pct", "r_multiple",
 ]
+MIN_RANGE_TARGET_PCT = 1.0  # 0.786 day-trade backtest needs >1% to the 1.618 target
 
 
 def simulate_exit(bars, start, side, stop, target):
@@ -127,16 +128,23 @@ def _without_final_candle(today):
 def backtest_range_session(ticker, today, settings, cost_pct=0.0):
     """Trade Fib 0.786 of the day's range: long after high tests, short after low tests.
 
-    Stop: Fib 0.2. Target: Fib 1.618. Otherwise closed before the market shuts.
+    Stop: Fib 0.2. Target: Fib 1.618. Entries are only taken when the target
+    is more than 1% beyond the fill price. Otherwise closed before the market
+    shuts.
     """
     setup = find_range_trade(today, settings, end=len(today) - 1)
     if setup["fill"] is None:
         return None
+    fill, side, stop, target, entry = (
+        setup[name] for name in ("fill", "side", "stop", "target", "fill_price")
+    )
+    sign = 1 if side == "long" else -1
+    if (target - entry) * sign / entry * 100.0 <= MIN_RANGE_TARGET_PCT:
+        return None
     tradable = _without_final_candle(today)
-    fill, side, stop, target = (setup[name] for name in ("fill", "side", "stop", "target"))
     result = exit_after_fill(tradable, fill, side, stop, target)
     return _record(
-        ticker, tradable, fill, side, setup["fill_price"], stop, target, result, cost_pct, "day end"
+        ticker, tradable, fill, side, entry, stop, target, result, cost_pct, "day end"
     )[1]
 
 

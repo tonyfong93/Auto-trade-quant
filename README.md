@@ -181,7 +181,8 @@ Replays a setup on past bars with the rule settings from the sidebar.
 - The day trade column is the **Range breakout** setup. Choose **0.786 setup** in
   the sidebar to test that one instead, with the rules listed above. It fills at
   the entry level, using levels from the candles before it, or at the open if price
-  jumps across it. The entry candle can hit the stop but not the target.
+  jumps across it. The entry candle can hit the stop but not the target. Entries
+  whose Fib 1.618 target is not more than 1% beyond the fill price are skipped.
 - Other entries fill at the next bar's open. If one bar touches both stop and target,
   the stop is counted. A bar opening beyond a level fills at its open.
 - Each stock holds one swing trade at a time, or takes one day trade per setup per day.

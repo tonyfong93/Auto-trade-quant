@@ -578,6 +578,7 @@ def backtest_section(source, tickers, setup, settings, days, cost_pct, range_tra
         st.caption(
             f"Source: {source}. Entry at Fib 0.786 of the day's range, whatever the gap: long after "
             "repeated tests of the day high, short after repeated tests of the day low. "
+            "Only entries with the Fib 1.618 target more than 1% beyond the fill are taken. "
             "Stop: Fib 0.2. Target: Fib 1.618. "
             "Trades that hit neither close 2 minutes before the market shuts."
         )

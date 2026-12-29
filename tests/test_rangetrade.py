@@ -93,6 +93,50 @@ class RangeTradeTest(unittest.TestCase):
         setup = find_range_trade(today, self.settings)
         self.assertEqual((setup["fill"], setup["fill_price"]), (10, 106.5))
 
+    def test_long_entry_needs_target_more_than_one_percent_away(self):
+        # Range 100-101.2: entry 100.9432, target 101.9416, only 0.99% away.
+        skipped = [100 + (value - 100) * 1.2 / 10 for value in HIGH_TESTS]
+        skipped += [100.64, 101.2, 101.95, 102.0]
+        self.assertIsNotNone(find_range_trade(day(skipped), self.settings)["fill"])
+        self.assertIsNone(self.trade(skipped))
+
+        # Range 100-101.3: entry 101.0218, target 102.1034, 1.07% away.
+        taken = [100 + (value - 100) * 1.3 / 10 for value in HIGH_TESTS]
+        taken += [100.84, 101.25, 102.15, 102.2]
+        trade = self.trade(taken)
+        self.assertEqual((trade["side"], trade["reason"]), ("long", "target"))
+        self.assertAlmostEqual(trade["entry"], 100 + 1.3 * 0.786)
+
+    def test_short_entry_needs_target_more_than_one_percent_away(self):
+        def scaled(size):
+            return [100 - (110 - value) * size / 10 for value in LOW_TESTS]
+
+        # Range 98.82-100: target is 0.99% below the entry, skipped.
+        entry, target = 100 - 1.18 * 0.786, 100 - 1.18 * 1.618
+        skipped = scaled(1.18) + [entry + 0.2, entry - 0.25, target - 0.1, target - 0.2]
+        self.assertIsNotNone(find_range_trade(day(skipped), self.settings)["fill"])
+        self.assertIsNone(self.trade(skipped))
+
+        # Range 98.8-100: target is 1.01% below the entry, taken.
+        entry, target = 100 - 1.2 * 0.786, 100 - 1.2 * 1.618
+        taken = scaled(1.2) + [entry + 0.2, entry - 0.25, target - 0.1, target - 0.2]
+        trade = self.trade(taken)
+        self.assertEqual((trade["side"], trade["reason"]), ("short", "target"))
+
+    def test_gap_fill_uses_the_actual_open_for_the_target_distance(self):
+        base = [100 + (value - 100) * 1.3 / 10 for value in HIGH_TESTS[:-1]] + [101.0]
+        for open_price, taken in ((101.03, True), (101.2, False)):
+            today = day(base + [open_price, 101.4, 102.2, 102.2])
+            today.iloc[10, 0] = open_price
+            today.iloc[10, 1] = max(open_price, today.iloc[10, 3])
+            today.iloc[10, 2] = min(open_price, today.iloc[10, 3])
+            setup = find_range_trade(today, self.settings)
+            self.assertEqual((setup["fill"], setup["fill_price"]), (10, open_price))
+            trade = backtest_range_session("T", today, self.settings)
+            self.assertEqual(trade is not None, taken, open_price)
+            if trade:
+                self.assertEqual(trade["entry"], open_price)
+
     def test_entry_candle_can_stop_but_not_reach_the_target(self):
         today = day(HIGH_TESTS + [107, 108, 108])
         today.iloc[10, :] = [109.0, 120.0, 107.0, 108.0]
