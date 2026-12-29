@@ -146,6 +146,12 @@ move 25% of the range away before the next one counts. The touches, distance and
 optional wait are sidebar settings. Levels move with the range until the entry is
 reached, then stay fixed.
 
+A live 0.786 signal needs the Fib 1.618 target to be more than 1% beyond the
+planned entry, or beyond the actual fill once the entry is reached. This is the
+same rule the 0.786 backtest uses. Setups whose target is too close are marked
+**Skipped** instead of being signalled, and **Target profit (%)** shows the
+profit available to the target at the planned entry or actual fill.
+
 Close every day trade before the market shuts, whether or not it hit the target.
 The page shows this reminder; it does not close trades for you.
 
@@ -191,7 +197,8 @@ Replays a setup on past bars with the rule settings from the sidebar.
   the sidebar to test that one instead, with the rules listed above. It fills at
   the entry level, using levels from the candles before it, or at the open if price
   jumps across it. The entry candle can hit the stop but not the target. Entries
-  whose Fib 1.618 target is not more than 1% beyond the fill price are skipped.
+  whose Fib 1.618 target is not more than 1% beyond the fill price are skipped,
+  matching the live 0.786 signal rule.
 - Other entries fill at the next bar's open. If one bar touches both stop and target,
   the stop is counted. A bar opening beyond a level fills at its open.
 - Each stock holds one swing trade at a time, or takes one day trade per setup per day.

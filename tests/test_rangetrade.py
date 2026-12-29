@@ -8,7 +8,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from screener.backtest import backtest_range_session  # noqa: E402
 from screener.daytrade import DaySettings  # noqa: E402
-from screener.rangetrade import find_range_trade, range_setup  # noqa: E402
+from screener.rangetrade import (  # noqa: E402
+    MIN_TARGET_PROFIT_PCT,
+    find_range_trade,
+    meets_target_minimum,
+    range_setup,
+    target_profit_pct,
+)
 
 # Range 100-110. Long: entry 107.86, target 116.18, stop 102.
 # Short: entry 102.14, target 93.82, stop 108.
@@ -136,6 +142,48 @@ class RangeTradeTest(unittest.TestCase):
             self.assertEqual(trade is not None, taken, open_price)
             if trade:
                 self.assertEqual(trade["entry"], open_price)
+
+    def test_live_signal_uses_the_same_target_minimum_as_the_backtest(self):
+        large = find_range_trade(day(HIGH_TESTS), self.settings)
+        self.assertEqual((large["side"], large["fill"]), ("long", None))
+        self.assertGreater(target_profit_pct(large), MIN_TARGET_PROFIT_PCT)
+        self.assertTrue(meets_target_minimum(large))
+
+        small_closes = [100 + (value - 100) * 1.2 / 10 for value in HIGH_TESTS]
+        small = find_range_trade(day(small_closes), self.settings)
+        self.assertEqual((small["side"], small["fill"]), ("long", None))
+        self.assertLess(target_profit_pct(small), MIN_TARGET_PROFIT_PCT)
+        self.assertFalse(meets_target_minimum(small))
+
+        not_ready = find_range_trade(day([100, 100, 100]), self.settings)
+        self.assertIsNone(target_profit_pct(not_ready))
+        self.assertFalse(meets_target_minimum(not_ready))
+
+    def test_target_minimum_is_strictly_more_than_one_percent(self):
+        setup = {"side": "long", "entry": 100.0, "target": 101.0, "fill": None, "fill_price": None}
+        self.assertAlmostEqual(target_profit_pct(setup), MIN_TARGET_PROFIT_PCT)
+        self.assertFalse(meets_target_minimum(setup))
+        self.assertTrue(meets_target_minimum(setup | {"target": 101.001}))
+
+        short = {"side": "short", "entry": 100.0, "target": 99.0, "fill": 5, "fill_price": 100.0}
+        self.assertAlmostEqual(target_profit_pct(short), MIN_TARGET_PROFIT_PCT)
+        self.assertFalse(meets_target_minimum(short))
+        self.assertTrue(meets_target_minimum(short | {"target": 98.9}))
+
+    def test_gap_fill_profit_uses_the_actual_open(self):
+        base = [100 + (value - 100) * 1.3 / 10 for value in HIGH_TESTS[:-1]] + [101.0]
+        for open_price, taken in ((101.03, True), (101.2, False)):
+            today = day(base + [open_price, 101.4, 102.2, 102.2])
+            today.iloc[10, 0] = open_price
+            today.iloc[10, 1] = max(open_price, today.iloc[10, 3])
+            today.iloc[10, 2] = min(open_price, today.iloc[10, 3])
+            setup = find_range_trade(today, self.settings)
+            self.assertEqual((setup["fill"], setup["fill_price"]), (10, open_price))
+            self.assertEqual(meets_target_minimum(setup), taken, open_price)
+            self.assertAlmostEqual(
+                target_profit_pct(setup),
+                (setup["target"] - open_price) / open_price * 100.0,
+            )
 
     def test_entry_candle_can_stop_but_not_reach_the_target(self):
         today = day(HIGH_TESTS + [107, 108, 108])

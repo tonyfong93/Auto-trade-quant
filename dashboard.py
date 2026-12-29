@@ -24,7 +24,12 @@ from screener.backtest import (
 )
 from screener.data import HK_TZ, MARKET_TZ, PROVIDERS, market_timezone
 from screener.daytrade import DaySettings, evaluate_day, since_open_pct, split_sessions
-from screener.rangetrade import find_range_trade
+from screener.rangetrade import (
+    MIN_TARGET_PROFIT_PCT,
+    find_range_trade,
+    meets_target_minimum,
+    target_profit_pct,
+)
 from screener.signals import RULES, Settings, evaluate
 from screener.style import CSS
 from screener.tradingview import chart_html
@@ -338,10 +343,12 @@ def load_intraday(source, ticker, refresh_slot):
 
 def range_status(today, setup):
     """Say in words where the 0.786 setup stands."""
+    if setup["side"] is None:
+        return "Not ready"
+    if not meets_target_minimum(setup):
+        return f"Skipped (target {MIN_TARGET_PROFIT_PCT:g}% or less)"
     ended = bool(finished_sessions(today))
     if setup["fill"] is None:
-        if setup["side"] is None:
-            return "Not ready"
         return "No entry today" if ended else "Wait for entry"
     if setup["fill"] < len(today) - 1:
         reason = exit_after_fill(today, setup["fill"], setup["side"], setup["stop"], setup["target"])[2]
@@ -359,7 +366,9 @@ def range_trade_table(setups, sessions, results):
     st.caption(
         "Any gap size. Day high tested repeatedly: long. Day low tested repeatedly: short. Entry at "
         "Fib 0.786 of today's range, target 1.618, stop 0.2, measured from the low for a long and "
-        "from the high for a short. Levels move with the range until the entry is reached."
+        "from the high for a short. Levels move with the range until the entry is reached. "
+        f"Signals require the 1.618 target to be more than {MIN_TARGET_PROFIT_PCT:g}% beyond the "
+        "planned entry or actual fill, the same rule as the backtest."
     )
     table = pd.DataFrame(
         [
@@ -367,6 +376,7 @@ def range_trade_table(setups, sessions, results):
                 "Ticker": ticker,
                 "Side": side_text(setup),
                 "Status": range_status(sessions[ticker], setup),
+                "Target profit (%)": target_profit_pct(setup),
                 "High touches": setup["high_touches"],
                 "Low touches": setup["low_touches"],
                 "Last": results[ticker]["last"],
@@ -383,15 +393,31 @@ def range_trade_table(setups, sessions, results):
     waiting = named[table["Status"] == "Wait for entry"].tolist()
     reached = named[table["Status"] == "Entry reached"].tolist()
     if waiting:
-        st.success("Ready, wait for the 0.786 entry: " + ", ".join(waiting), icon=":material/notifications:")
+        st.success(
+            f"Ready, wait for the 0.786 entry (target >{MIN_TARGET_PROFIT_PCT:g}%): "
+            + ", ".join(waiting),
+            icon=":material/notifications:",
+        )
     if reached:
-        st.success("Entry reached: " + ", ".join(reached), icon=":material/bolt:")
-    table["idle"] = table["Status"] == "Not ready"
+        st.success(
+            f"0.786 entry reached (target >{MIN_TARGET_PROFIT_PCT:g}%): " + ", ".join(reached),
+            icon=":material/bolt:",
+        )
+    skipped = f"Skipped (target {MIN_TARGET_PROFIT_PCT:g}% or less)"
+    table["idle"] = table["Status"].isin(["Not ready", skipped])
     st.dataframe(
         table.sort_values(["idle", "Ticker"]).drop(columns="idle"),
         hide_index=True,
         width="stretch",
-        column_config={"Ticker": PINNED} | {
+        column_config={
+            "Ticker": PINNED,
+            "Target profit (%)": st.column_config.NumberColumn(
+                format="%.2f%%",
+                help="Gain from the planned 0.786 entry, or the actual fill once reached, "
+                "to the 1.618 target. Signals need more than 1%.",
+            ),
+        }
+        | {
             name: st.column_config.NumberColumn(format="%.2f")
             for name in ("Last", "Entry 0.786", "Target 1.618", "Stop 0.2", "Day high", "Day low")
         },
@@ -556,10 +582,12 @@ def day_section(source, tickers, settings, auto_refresh=False):
     row, setup = results[selected], setups[selected]
     cards = [("Last", price_text(row["last"])), ("Since open", f"{row['since_open_pct']:+.2f}%")]
     if view == "0.786 setup":
+        profit = target_profit_pct(setup)
         cards += [
             ("Status", range_status(sessions[selected], setup)),
             (f"{(setup['side'] or '')} entry 0.786".strip().capitalize(), price_text(setup["entry"])),
             ("Target 1.618", price_text(setup["target"])),
+            ("Target profit", "n/a" if profit is None else f"{profit:.2f}%"),
             ("Stop 0.2", price_text(setup["stop"])),
         ]
     else:
@@ -600,7 +628,7 @@ def backtest_section(
         st.caption(
             f"Source: {source}. Entry at Fib 0.786 of the day's range, whatever the gap: long after "
             "repeated tests of the day high, short after repeated tests of the day low. "
-            "Only entries with the Fib 1.618 target more than 1% beyond the fill are taken. "
+            f"Only entries with the Fib 1.618 target more than {MIN_TARGET_PROFIT_PCT:g}% beyond the fill are taken. "
             "Stop: Fib 0.2. Target: Fib 1.618. "
             "Trades that hit neither close 2 minutes before the market shuts."
         )

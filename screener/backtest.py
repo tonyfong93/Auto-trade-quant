@@ -13,14 +13,14 @@ import pandas as pd
 
 from .data import MARKET_TZ, market_timezone
 from .daytrade import evaluate_day
-from .rangetrade import find_range_trade
+from .rangetrade import MIN_TARGET_PROFIT_PCT, find_range_trade, meets_target_minimum
 from .signals import evaluate
 
 TRADE_COLUMNS = [
     "ticker", "side", "entry_time", "entry", "stop", "target",
     "exit_time", "exit", "reason", "return_pct", "r_multiple",
 ]
-MIN_RANGE_TARGET_PCT = 1.0  # 0.786 day-trade backtest needs >1% to the 1.618 target
+MIN_RANGE_TARGET_PCT = MIN_TARGET_PROFIT_PCT  # kept for callers of the old name
 DEFAULT_CAPITAL = 100_000.0  # default starting asset money for the backtest
 
 
@@ -139,8 +139,7 @@ def backtest_range_session(ticker, today, settings, cost_pct=0.0):
     fill, side, stop, target, entry = (
         setup[name] for name in ("fill", "side", "stop", "target", "fill_price")
     )
-    sign = 1 if side == "long" else -1
-    if (target - entry) * sign / entry * 100.0 <= MIN_RANGE_TARGET_PCT:
+    if not meets_target_minimum(setup):
         return None
     tradable = _without_final_candle(today)
     result = exit_after_fill(tradable, fill, side, stop, target)

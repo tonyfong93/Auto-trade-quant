@@ -7,6 +7,7 @@ the high (0) to the low (1). The gap from yesterday's close does not matter.
 
 ENTRY, TARGET, STOP = 0.786, 1.618, 0.2
 LEAVE = 0.25
+MIN_TARGET_PROFIT_PCT = 1.0  # 0.786 day-trade signal needs >1% to the 1.618 target
 
 
 def count_touches(distances, zone):
@@ -81,3 +82,18 @@ def find_range_trade(today, settings, end=None):
         if min(setup["stop"], setup["target"]) < price < max(setup["stop"], setup["target"]):
             return setup | {"fill": i, "fill_price": price}
     return range_setup(highs, lows, settings)
+
+
+def target_profit_pct(setup):
+    """Gain from the actual fill (or planned entry) to the 1.618 target, in percent."""
+    price = setup["fill_price"] if setup["fill"] is not None else setup["entry"]
+    if setup["side"] is None or price is None or setup["target"] is None:
+        return None
+    sign = 1 if setup["side"] == "long" else -1
+    return (setup["target"] - price) * sign / price * 100.0
+
+
+def meets_target_minimum(setup):
+    """Whether the 1.618 target is more than 1% beyond the fill or planned entry."""
+    profit = target_profit_pct(setup)
+    return profit is not None and profit > MIN_TARGET_PROFIT_PCT
