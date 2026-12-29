@@ -156,6 +156,23 @@ class SummaryTest(unittest.TestCase):
         _, stats = summarize_trades([])
         self.assertEqual(stats["trades"], 0)
         self.assertIsNone(stats["win_rate"])
+        self.assertEqual(stats["final_assets"], 100_000)
+
+    def test_final_assets_use_fixed_starting_capital(self):
+        trades = [
+            self.trade("2026-01-01", 4), self.trade("2026-01-02", -2),
+            self.trade("2026-01-03", -1), self.trade("2026-01-04", 50, "open"),
+        ]
+        _, stats = summarize_trades(trades)
+
+        self.assertEqual(stats["starting_capital"], 100_000)
+        self.assertAlmostEqual(stats["final_assets"], 101_000)
+        _, custom = summarize_trades(trades, starting_capital=50_000)
+        self.assertAlmostEqual(custom["final_assets"], 50_500)
+
+    def test_final_assets_fall_when_returns_are_negative(self):
+        _, stats = summarize_trades([self.trade("2026-01-01", -2.5)])
+        self.assertAlmostEqual(stats["final_assets"], 97_500)
 
 
 class MassiveHistoryTest(unittest.TestCase):

@@ -14,6 +14,7 @@ import streamlit as st
 from screener import options
 from screener.alerts import latest_by_ticker, load_signals
 from screener.backtest import (
+    DEFAULT_CAPITAL,
     backtest_day,
     backtest_swing,
     exit_after_fill,
@@ -572,7 +573,9 @@ def run_backtest(source, ticker, setup, settings, days, cost_pct, range_trade):
     return trades, prices.index[settings.lookback], prices.index[-1]
 
 
-def backtest_section(source, tickers, setup, settings, days, cost_pct, range_trade=False):
+def backtest_section(
+    source, tickers, setup, settings, days, cost_pct, range_trade=False, starting_capital=DEFAULT_CAPITAL
+):
     st.title(f"Backtest: {setup.lower()}")
     if range_trade:
         st.caption(
@@ -617,10 +620,11 @@ def backtest_section(source, tickers, setup, settings, days, cost_pct, range_tra
     first = min(period[0] for period in periods)
     last = max(period[1] for period in periods)
     st.caption(f"Tested {len(periods)} stock(s), {first:%Y-%m-%d} to {last:%Y-%m-%d}.")
-    table, stats = summarize_trades(trades)
+    table, stats = summarize_trades(trades, starting_capital)
     if table.empty:
         st.info("The setup produced no trades. Try more history, more tickers or looser rules.")
         return
+    table = table.assign(pnl=table["return_pct"].astype(float) / 100.0 * starting_capital)
 
     def show(value, pattern):
         return "n/a" if value is None else pattern.format(value)
@@ -632,7 +636,7 @@ def backtest_section(source, tickers, setup, settings, days, cost_pct, range_tra
             ("Win rate", show(stats["win_rate"], "{:.0f}%")),
             ("Average return", show(stats["average"], "{:+.2f}%")),
             ("Average R", show(stats["average_r"], "{:+.2f}")),
-            ("Sum of returns", show(stats["total"], "{:+.2f}%")),
+            ("Final assets", show(stats["final_assets"], "{:,.2f}")),
             ("Profit factor", show(stats["profit_factor"], "{:.2f}")),
             ("Largest drawdown", show(stats["drawdown"], "{:.2f} pts")),
             ("Still open", stats["open"]),
@@ -643,17 +647,38 @@ def backtest_section(source, tickers, setup, settings, days, cost_pct, range_tra
 
     closed = table[table["reason"] != "open"].sort_values("exit_time")
     if not closed.empty:
-        st.subheader("Cumulative return", divider="gray")
+        st.subheader("Cumulative assets", divider="gray")
+        total = closed["return_pct"].astype(float).cumsum()
         curve = pd.DataFrame(
-            {"time": closed["exit_time"], "total": closed["return_pct"].astype(float).cumsum()}
+            {
+                "time": closed["exit_time"],
+                "assets": starting_capital * (1.0 + total / 100.0),
+                "total": total,
+            }
         )
+        initial = pd.DataFrame(
+            {
+                "time": [closed["entry_time"].min()],
+                "assets": [starting_capital],
+                "total": [0.0],
+            }
+        )
+        curve = pd.concat([initial, curve], ignore_index=True)
         st.altair_chart(
             alt.Chart(curve)
             .mark_line(point=alt.OverlayMarkDef(color=ACCENT), color=ACCENT)
             .encode(
                 x=alt.X("time:T", title=None),
-                y=alt.Y("total:Q", title="Sum of returns (%)"),
-                tooltip=["time:T", alt.Tooltip("total:Q", format="+.2f")],
+                y=alt.Y(
+                    "assets:Q",
+                    title=f"Assets (start {starting_capital:,.0f})",
+                    scale=alt.Scale(zero=False),
+                ),
+                tooltip=[
+                    alt.Tooltip("time:T", title="Exit time"),
+                    alt.Tooltip("assets:Q", title="Assets", format=",.2f"),
+                    alt.Tooltip("total:Q", title="Cumulative return", format="+,.2f"),
+                ],
             )
             .properties(height=280),
             width="stretch",
@@ -662,20 +687,20 @@ def backtest_section(source, tickers, setup, settings, days, cost_pct, range_tra
     names = {
         "ticker": "Ticker", "side": "Side", "entry_time": "Entry time", "entry": "Entry",
         "stop": "Stop", "target": "Target", "exit_time": "Exit time", "exit": "Exit",
-        "reason": "Exit reason", "return_pct": "Return (%)", "r_multiple": "R",
+        "reason": "Exit reason", "return_pct": "Return (%)", "r_multiple": "R", "pnl": "P&L",
     }
     shown = table.sort_values("entry_time", ascending=False).rename(columns=names)
     st.subheader("Trades", divider="gray")
     time_format = "YYYY-MM-DD HH:mm" if setup == "Day trade" else "YYYY-MM-DD"
     st.dataframe(
-        shown.style.map(color_sign, subset=["Return (%)", "R"]),
+        shown.style.map(color_sign, subset=["Return (%)", "R", "P&L"]),
         hide_index=True,
         width="stretch",
         column_config={
             "Ticker": PINNED,
             **{
                 name: st.column_config.NumberColumn(format="%.2f")
-                for name in ("Entry", "Stop", "Target", "Exit", "Return (%)", "R")
+                for name in ("Entry", "Stop", "Target", "Exit", "Return (%)", "R", "P&L")
             },
             **{
                 name: st.column_config.DatetimeColumn(format=time_format)
@@ -684,7 +709,10 @@ def backtest_section(source, tickers, setup, settings, days, cost_pct, range_tra
         },
     )
     st.download_button("Download trades (CSV)", shown.to_csv(index=False), "backtest.csv", "text/csv", icon=":material/download:")
-    st.caption("Past results do not predict future ones. Returns use equal-sized trades, not compounded.")
+    st.caption(
+        f"Starting capital {starting_capital:,.0f}: each trade is sized at that fixed amount, "
+        "so dollar returns add up without compounding. Past results do not predict future ones."
+    )
     st.subheader("TradingView chart", divider="gray")
     tradingview_chart(
         st.selectbox("Stock", sorted(table["ticker"].unique())), "1" if setup == "Day trade" else "D"
@@ -730,6 +758,15 @@ with st.sidebar:
                 else:
                     history_days = 365 * st.slider("History (years)", 1, 10, 5)
                 cost_pct = st.number_input("Cost per round trip (%)", 0.0, 2.0, 0.05, 0.01)
+                starting_capital = st.number_input(
+                    "Starting capital",
+                    1000.0,
+                    100_000_000.0,
+                    DEFAULT_CAPITAL,
+                    10_000.0,
+                    format="%.0f",
+                    help="Default asset money used for the cumulative assets chart and final assets.",
+                )
             if setup == "Swing trade":
                 with st.expander("Chart rules"):
                     lookback = st.slider("Lookback (trading days)", 40, 250, 120)
@@ -769,7 +806,9 @@ if not tickers:
 if setup == "Day trade":
     day_settings = DaySettings(max_gap_pct, min_candles, max_band_pct, min_touches, touch_zone_pct)
     if backtesting:
-        backtest_section(source, tickers, setup, day_settings, history_days, cost_pct, range_trade)
+        backtest_section(
+            source, tickers, setup, day_settings, history_days, cost_pct, range_trade, starting_capital
+        )
     else:
         day_section(source, tickers, day_settings)
     st.stop()
@@ -786,7 +825,9 @@ settings = Settings(
 )
 
 if backtesting:
-    backtest_section(source, tickers, setup, settings, history_days, cost_pct)
+    backtest_section(
+        source, tickers, setup, settings, history_days, cost_pct, starting_capital=starting_capital
+    )
     st.stop()
 
 st.title("Swing-trade signals")

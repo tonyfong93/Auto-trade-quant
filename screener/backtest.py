@@ -21,6 +21,7 @@ TRADE_COLUMNS = [
     "exit_time", "exit", "reason", "return_pct", "r_multiple",
 ]
 MIN_RANGE_TARGET_PCT = 1.0  # 0.786 day-trade backtest needs >1% to the 1.618 target
+DEFAULT_CAPITAL = 100_000.0  # default starting asset money for the backtest
 
 
 def simulate_exit(bars, start, side, stop, target):
@@ -208,21 +209,29 @@ def backtest_day(ticker, bars, settings, cost_pct=0.0, now=None, range_trade=Fal
     return [trade for trade in trades if trade]
 
 
-def summarize_trades(trades):
-    """Return (trades table, statistics over closed trades)."""
+def summarize_trades(trades, starting_capital=DEFAULT_CAPITAL):
+    """Return (trades table, statistics over closed trades).
+
+    final_assets applies the summed percentage return to a fixed position
+    size equal to starting_capital (equal-sized trades, not compounded).
+    """
     table = pd.DataFrame(trades, columns=TRADE_COLUMNS)
     closed = table[table["reason"] != "open"].sort_values("exit_time")
     returns = closed["return_pct"].astype(float)
     gains, losses = returns[returns > 0].sum(), -returns[returns < 0].sum()
     curve = returns.cumsum()
     drawdown = (curve.cummax().clip(lower=0) - curve).max() if len(closed) else None
+    total = float(returns.sum())
+    starting_capital = float(starting_capital)
     return table, {
         "trades": len(closed),
         "open": len(table) - len(closed),
         "win_rate": float((returns > 0).mean() * 100) if len(closed) else None,
         "average": float(returns.mean()) if len(closed) else None,
         "average_r": float(closed["r_multiple"].astype(float).mean()) if len(closed) else None,
-        "total": float(returns.sum()),
+        "total": total,
+        "starting_capital": starting_capital,
+        "final_assets": starting_capital * (1.0 + total / 100.0),
         "profit_factor": float(gains / losses) if losses else None,
         "drawdown": None if drawdown is None else float(drawdown),
     }

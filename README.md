@@ -199,8 +199,11 @@ Replays a setup on past bars with the rule settings from the sidebar.
 - HKEX tickers (for example `100`, `100.HK` or `HKEX:100`) are replayed on
   Hong Kong time, 09:30-12:00 and 13:00-16:00, with the day's last candle at
   15:58; the "in progress" check for today's session also uses Hong Kong time.
-- Returns are summed over equal-sized trades, after the cost setting. Past
-  results do not predict future ones.
+- Returns are summed over equal-sized trades, after the cost setting. The
+  **Cumulative assets** chart, the **P&L** column and the **Final assets** card
+  use **Starting capital** (default 100,000): each trade is sized at that fixed
+  amount, so dollar returns add up without compounding. Past results do not
+  predict future ones.
 
 To backtest HKEX stock 100 with Longbridge:
 
