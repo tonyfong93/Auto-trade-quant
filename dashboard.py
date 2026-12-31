@@ -6,13 +6,14 @@ Run with:  streamlit run dashboard.py
 import os
 import re
 import time
+from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import altair as alt
 import pandas as pd
 import streamlit as st
 
-from screener import options
+from screener import breadth, options
 from screener.alerts import latest_by_ticker, load_signals
 from screener.backtest import (
     DEFAULT_CAPITAL,
@@ -34,7 +35,7 @@ from screener.rangetrade import (
     target_profit_pct,
 )
 from screener.signals import RULES, Settings, evaluate
-from screener.style import CSS
+from screener.style import BRAND, CSS, health_panel
 from screener.tradingview import chart_html
 
 DEFAULT_TICKERS = "AAPL, MSFT, NVDA, AMD, TSLA, META, AMZN, GOOGL, PLTR, COIN"
@@ -43,7 +44,7 @@ TICKER_PATTERN = re.compile(r"^[A-Z0-9.:\-]{1,10}$")
 MAX_TICKERS = 50
 AUTO_REFRESH_SECONDS = 10
 
-UP, DOWN, ACCENT, MUTED = "#26a69a", "#ef5350", "#2f81f7", "#8b949e"
+UP, DOWN, ACCENT, MUTED = "#37e8ac", "#ff698b", "#42e2ff", "#98aec5"
 UP_FILLS = ("#12403b", "#0f5f57", "#0b7d70")
 DOWN_FILLS = ("#4a2226", "#852a30", "#c62f36")
 LEVEL_COLORS = {
@@ -56,9 +57,9 @@ LEVEL_COLORS = {
     "Yesterday high": "#f0b429",
     "Yesterday low": "#ff9f5a",
     "Yesterday close": "#8b949e",
-    "Entry 0.786": "#58a6ff",
-    "Target 1.618": "#26a69a",
-    "Stop 0.2": "#ef5350",
+    "Entry 0.786": ACCENT,
+    "Target 1.618": UP,
+    "Stop 0.2": DOWN,
     "Day high": "#f0b429",
     "Day low": "#ff9f5a",
 }
@@ -70,9 +71,16 @@ SINCE_OPEN = st.column_config.NumberColumn(
 )
 
 st.set_page_config(
-    page_title="Trade signal dashboard", page_icon=":material/candlestick_chart:", layout="wide"
+    page_title="AutoTrade Quant", page_icon=":material/candlestick_chart:", layout="wide"
 )
 st.html(CSS)
+
+
+def page_heading(category, title, description):
+    with st.container(key="hero", gap=None):
+        st.html(f'<div class="eyebrow">{category}</div>')
+        st.title(title, anchor=False)
+        st.caption(description)
 
 
 def metric_row(key, items):
@@ -159,11 +167,7 @@ def side_color(value):
 
 
 def alerts_section(log_path):
-    st.title("TradingView alerts")
-    st.caption(
-        "Dry-run signals written by receiver.py from TradingView alerts. "
-        "Nothing here places orders."
-    )
+    page_heading("Signal log", "TradingView alerts", "Dry-run webhook signals · No orders placed")
     frame = load_signals(log_path)
     if frame.empty:
         st.info(
@@ -175,7 +179,7 @@ def alerts_section(log_path):
 
     received = frame["received_at"].max()
     metric_row(
-        "alerts_summary",
+        "alerts_detail",
         [
             ("Alerts", len(frame)),
             ("Buy", int((frame["side"] == "buy").sum())),
@@ -234,6 +238,141 @@ def alerts_section(log_path):
     st.subheader("TradingView chart", divider="gray")
     selected = st.selectbox("Ticker", sorted(frame["ticker"].unique()))
     tradingview_chart(selected, "D")
+
+
+@st.cache_data(ttl=86400, show_spinner=False)
+def breadth_members(universe):
+    return breadth.universe_symbols(universe)
+
+
+def health_chart(history):
+    data = history[["Market health (%)", "Eligible stocks"]].rename_axis("Date").reset_index()
+    bands = pd.DataFrame({
+        "bottom": [0, 25, 40, 60, 75], "top": [25, 40, 60, 75, 100],
+        "color": [DOWN, "#ff9f78", "#e6c16a", "#44c3ae", UP],
+    })
+    zones = alt.Chart(bands).mark_rect(opacity=0.1).encode(
+        y=alt.Y("bottom:Q", title=None, scale=alt.Scale(domain=[0, 100]),
+                axis=alt.Axis(values=[0, 25, 40, 60, 75, 100], labelExpr="datum.value + '%'")),
+        y2="top:Q", color=alt.Color("color:N", scale=None),
+    )
+    series = alt.Chart(data).encode(
+        x=alt.X("Date:T", title=None), y=alt.Y("Market health (%):Q", title=None),
+    )
+    hover = alt.selection_point(nearest=True, on="pointerover", fields=["Date"], empty=False, clear="pointerout")
+    points = series.mark_circle(size=65, color=ACCENT).encode(
+        opacity=alt.condition(hover, alt.value(1), alt.value(0)),
+        tooltip=[alt.Tooltip("Date:T", format="%b %d, %Y"),
+                 alt.Tooltip("Market health (%):Q", format=".1f"), "Eligible stocks:Q"],
+    ).add_params(hover)
+    return (zones + series.mark_line(color=ACCENT, strokeWidth=2) + points).properties(height=280)
+
+
+def breadth_section(universe, text, scan):
+    page_heading("Market overview", "US market breadth", "Yahoo Finance · Delayed daily prices · Current session may be incomplete")
+    results = st.session_state.setdefault("breadth_results", {})
+    if scan:
+        bar = st.progress(0, text="Loading US symbols…")
+
+        def progress(done, total):
+            bar.progress(done / total, text=f"Requested daily prices for {done} of {total} stocks")
+
+        try:
+            if universe != "Custom US stocks":
+                symbols = breadth_members(universe)
+            else:
+                symbols = list(dict.fromkeys(re.split(r"[,\s]+", text.strip(" ,\t\n").upper())))
+                if not all(re.fullmatch(r"[A-Z]{1,6}(-[A-Z])?", s) for s in symbols):
+                    st.warning("Enter US symbols like AAPL, MSFT or BRK-B, separated by commas or spaces.")
+                    return
+                if len(symbols) > 500:
+                    st.warning("Enter up to 500 distinct symbols.")
+                    return
+            history, detail = breadth.scan_breadth(symbols, progress)
+            results[universe] = (symbols, history, detail)
+        except Exception as exc:
+            st.error(f"Could not calculate breadth: {exc}")
+            return
+        finally:
+            bar.empty()
+
+    if universe not in results:
+        with st.container(border=True):
+            st.subheader(f"{universe} overview")
+            st.write("Compare advancing and declining stocks and explore the full available history of market health.")
+            st.caption("Select **Calculate breadth** in the sidebar to load the latest prices.")
+        return
+    symbols, history, detail = results[universe]
+    latest = history.iloc[-1]
+    st.markdown(f"**{universe}**　 ·　 {history.index[-1]:%b %d, %Y}　 ·　 {len(detail)}/{len(symbols)} stocks　 ·　 {latest['Advancing'] / len(detail):.1%} advancing")
+    missing = sorted(set(symbols) - set(detail.index))
+    if missing:
+        st.warning(f"Partial coverage: {len(missing)} stocks missing one or both session prices.")
+        with st.expander("Excluded stocks"):
+            st.text(", ".join(missing))
+    st.html(health_panel(detail, len(symbols), *breadth.market_health(detail, len(symbols))))
+    metric_row("breadth", [
+        ("Advancing", int(latest["Advancing"])),
+        ("Declining", int(latest["Declining"])),
+        ("Unchanged", int(latest["Unchanged"])),
+        ("Net advances", f"{latest['Net advances']:+.0f}"),
+    ])
+
+    with st.container(border=True):
+        with st.container(horizontal=True, vertical_alignment="center", horizontal_alignment="distribute"):
+            st.subheader("Market health (%)", width="content")
+            ranges = {
+                "1M": 1, "3M": 3, "6M": 6, "1Y": 12, "2Y": 24,
+                "5Y": 60, "10Y": 120, "20Y": 240, "MAX": None,
+            }
+            span = st.segmented_control(
+                "Chart range", list(ranges), default="MAX", required=True,
+                label_visibility="collapsed", key="breadth_range",
+            )
+        first_health = history["Market health (%)"].first_valid_index()
+        start = first_health if first_health is not None else history.index[0]
+        if ranges[span] is not None:
+            start = max(start, history.index[-1] - pd.DateOffset(months=ranges[span]))
+        visible = history.loc[start:]
+        st.caption(f"{visible.index[0]:%b %d, %Y} – {visible.index[-1]:%b %d, %Y} · {len(visible):,} sessions")
+        if visible["Market health (%)"].notna().any():
+            st.altair_chart(health_chart(visible), width="stretch")
+            st.caption("Share above the 50-day average · MAX starts at 80% coverage of today's list. Gaps indicate lower coverage.")
+        else:
+            st.info("No sessions in this range have 50 days of prices for at least 80% of stocks.")
+        st.subheader("Advance/decline line")
+        st.line_chart(visible["A/D line"], color=ACCENT, height=290)
+    with st.expander("How to read market breadth"):
+        st.write("**Health** measures the share above the 50-day average. Very weak: below 25% · Weak: 25–<40% · Neutral: 40–<60% · Strong: 60–<75% · Very strong: ≥75%.")
+        st.write("**Daily counts** compare each stock with its previous adjusted close. The A/D line adds advances minus declines each day using today's stock list. Changing the chart range zooms in without resetting the total. Coverage can vary by day.")
+    stocks, counts = st.tabs(["Stock breakdown", "Daily counts"])
+    with stocks:
+        breadth_table(detail)
+    with counts:
+        st.dataframe(history.iloc[::-1], width="stretch", column_config={
+            "Market health (%)": st.column_config.NumberColumn(format="%.1f%%"),
+        })
+
+
+def breadth_table(detail):
+    with st.container(horizontal=True, vertical_alignment="bottom"):
+        query = st.text_input("Find ticker", placeholder="Search symbols", icon=":material/search:", width=210)
+        direction = st.selectbox("Price change", ["All stocks", "Advancing", "Declining", "Unchanged"], width=170)
+    matches = detail.index.str.contains(query.strip().upper(), regex=False)
+    change = detail["Change (%)"]
+    filters = {"Advancing": change > 0, "Declining": change < 0, "Unchanged": change == 0}
+    shown = detail.loc[matches & filters.get(direction, True)]
+    if shown.empty:
+        st.info("No stocks match these filters.")
+        return
+    st.dataframe(
+        shown.rename_axis("Ticker").reset_index().style.map(fill_move, subset=["Change (%)"]),
+        hide_index=True, width="stretch",
+        column_config={
+            col: st.column_config.NumberColumn(format="%+.2f%%" if col == "Change (%)" else "%.2f")
+            for col in detail
+        },
+    )
 
 
 def parse_tickers(text):
@@ -366,13 +505,7 @@ def side_text(setup):
 
 def range_trade_table(setups, sessions, results):
     st.subheader("0.786 setup", divider="gray")
-    st.caption(
-        "Any gap size. Day high tested repeatedly: long. Day low tested repeatedly: short. Entry at "
-        "Fib 0.786 of today's range, target 1.618, stop 0.2, measured from the low for a long and "
-        "from the high for a short. Levels move with the range until the entry is reached. "
-        f"Signals require the 1.618 target to be more than {MIN_TARGET_PROFIT_PCT:g}% beyond the "
-        "planned entry or actual fill, the same rule as the backtest."
-    )
+    st.caption(f"Entry 0.786 · Target 1.618 · Stop 0.2 · Minimum potential profit >{MIN_TARGET_PROFIT_PCT:g}%")
     table = pd.DataFrame(
         [
             {
@@ -434,6 +567,12 @@ def range_trade_table(setups, sessions, results):
         )
     skipped = f"Skipped (target {MIN_TARGET_PROFIT_PCT:g}% or less)"
     table["idle"] = table["Status"].isin(["Not ready", skipped])
+    metric_row("day_summary", [
+        ("Stocks scanned", len(table)),
+        ("Waiting for entry", int((table["Status"] == "Wait for entry").sum())),
+        ("Entry reached", int((table["Status"] == "Entry reached").sum())),
+        ("Skipped", int((table["Status"] == skipped).sum())),
+    ])
     shown = table.sort_values(["idle", "Ticker"]).drop(columns="idle")
     profit_columns = ["Predicted profit (%)", "Predicted stop loss (%)"]
     st.dataframe(
@@ -461,6 +600,13 @@ def range_trade_table(setups, sessions, results):
             for name in ("Last", "Entry 0.786", "Target 1.618", "Stop 0.2", "Day high", "Day low")
         },
     )
+    with st.expander("How the 0.786 setup works"):
+        st.write(
+            "Repeated tests of the day high indicate a long setup; tests of the low indicate a short. "
+            "The opening gap does not matter. Levels use today's range, measured from the low for longs "
+            "and the high for shorts. They move until entry, then stay fixed. "
+            f"The target must offer more than {MIN_TARGET_PROFIT_PCT:g}% from the planned entry or actual fill."
+        )
 
 
 def range_chart(today, setup):
@@ -479,11 +625,7 @@ def range_chart(today, setup):
 
 
 def day_section(source, tickers, settings, auto_refresh=False):
-    st.title("Day-trade signals")
-    st.caption(
-        f"Source: {source}. 2-minute candles, regular session only. "
-        f"0.786 setup signals are rule checks on {source} data, not trade recommendations."
-    )
+    page_heading("Intraday screener", "Day-trade signals", f"{source} · 2-minute candles · Regular session · 0.786 setup")
 
     results, setups, sessions, problems = {}, {}, {}, []
     refresh_slot = int(time.time() // AUTO_REFRESH_SECONDS)
@@ -505,8 +647,7 @@ def day_section(source, tickers, settings, auto_refresh=False):
         return
     if auto_refresh:
         st.caption(
-            f"Auto-fetch every {AUTO_REFRESH_SECONDS} seconds is on. "
-            f"Last loaded at {time.strftime('%H:%M:%S')}."
+            f"Updated {time.strftime('%H:%M:%S')} · Auto-refresh every {AUTO_REFRESH_SECONDS}s"
         )
 
     session_day = max(today.index[-1] for today in sessions.values())
@@ -628,10 +769,10 @@ def run_backtest(source, ticker, setup, settings, days, cost_pct, range_trade):
 def backtest_section(
     source, tickers, setup, settings, days, cost_pct, range_trade=False, starting_capital=DEFAULT_CAPITAL
 ):
-    st.title(f"Backtest: {setup.lower()}")
+    page_heading("Strategy research", f"Backtest: {setup.lower()}", f"{source} · {days:,} calendar days · {cost_pct:g}% round-trip cost")
     if range_trade:
         st.caption(
-            f"Source: {source}. Entry at Fib 0.786 of the day's range, whatever the gap: long after "
+            "Entry at Fib 0.786 of the day's range, whatever the gap: long after "
             "repeated tests of the day high, short after repeated tests of the day low. "
             f"Only entries with the Fib 1.618 target more than {MIN_TARGET_PROFIT_PCT:g}% beyond the fill are taken. "
             "Stop: Fib 0.2. Target: Fib 1.618. "
@@ -639,13 +780,13 @@ def backtest_section(
         )
     elif setup == "Day trade":
         st.caption(
-            f"Source: {source}. Entry: next 2-minute open after a close outside the narrow range, "
+            "Entry: next 2-minute open after a close outside the narrow range, "
             "in the target direction. Stop: other side of the range. Target: Fib 2.618. "
             "Trades that hit neither close at the last candle's open, 2 minutes before the market shuts."
         )
     else:
         st.caption(
-            f"Source: {source}. Entry: next open after the first close above resistance, when the "
+            "Entry: next open after the first close above resistance, when the "
             "attempts and washes rules pass. Stop: last swing low. Target: Fib 1.618. "
             "The delta and gamma rules are not tested: there is no past open interest."
         )
@@ -792,10 +933,7 @@ def backtest_section(
 
 
 def swing_section(source, tickers, settings, max_days, auto_refresh=False):
-    st.title("Swing-trade signals")
-    st.caption(
-        f"Source: {source}. Signals are rule checks on {source} data, not trade recommendations."
-    )
+    page_heading("Swing screener", "Swing-trade signals", f"{source} · Daily candles · Price action and options exposure")
 
     results, loaded, problems = {}, {}, []
     refresh_slot = int(time.time() // AUTO_REFRESH_SECONDS)
@@ -820,8 +958,7 @@ def swing_section(source, tickers, settings, max_days, auto_refresh=False):
         return
     if auto_refresh:
         st.caption(
-            f"Auto-fetch every {AUTO_REFRESH_SECONDS} seconds is on. "
-            f"Last loaded at {time.strftime('%H:%M:%S')}. Options chains refresh every 15 minutes."
+            f"Updated {time.strftime('%H:%M:%S')} · Auto-refresh every {AUTO_REFRESH_SECONDS}s · Options refresh every 15 min"
         )
 
     table = pd.DataFrame(
@@ -959,13 +1096,31 @@ def auto_swing_section(source, tickers, settings, max_days):
 
 
 with st.sidebar:
-    st.header("Trade signals")
+    st.html(BRAND)
+    st.html('<div class="eyebrow">Workspace</div>')
     mode = st.radio(
-        "Section", ["Swing trade", "Day trade", "Backtest", "TradingView alerts"], key="section"
+        "Section", ["Swing trade", "Day trade", "Market breadth", "Paper terminal", "Backtest", "TradingView alerts"],
+        key="section", label_visibility="collapsed",
     )
+    st.divider()
+    if mode == "Paper terminal":
+        st.caption("Simulated NVDA quotes and orders. The paper account resets when you leave this section.")
+    else:
+        st.html('<div class="eyebrow">Settings</div>')
     alerts_mode = mode == "TradingView alerts"
     auto_refresh = False
-    if alerts_mode:
+    if mode == "Paper terminal":
+        terminal = Path(__file__).parent / "terminal" / "dist" / "index.html"
+    elif mode == "Market breadth":
+        universe = st.selectbox("Stock universe", breadth.UNIVERSES)
+        if universe == breadth.NASDAQ_LISTED:
+            st.caption("Nasdaq-listed equities and ADRs, excluding ETFs, warrants and units. Thousands of symbols can take several minutes to scan.")
+        elif universe in breadth.INDEX_SOURCES:
+            st.caption("Current index members, including separate share classes. A full scan may take a few minutes.")
+        with st.form("breadth"):
+            text = st.text_area("US tickers", DEFAULT_TICKERS) if universe == "Custom US stocks" else ""
+            scan = st.form_submit_button("Calculate breadth", type="primary", width="stretch")
+    elif alerts_mode:
         log_path = st.text_input("Signal log", os.environ.get("SIGNAL_LOG", "signals.jsonl"))
         st.caption("Alerts are read from the file written by receiver.py.")
     else:
@@ -1059,6 +1214,18 @@ with st.sidebar:
                     min_touches = st.slider("0.786 setup: touches of the day high or low (at least)", 2, 8, 3)
                     touch_zone_pct = st.slider("0.786 setup: touch distance (% of today's range)", 2.0, 20.0, 10.0, 1.0)
             st.form_submit_button("Run backtest" if backtesting else "Scan", type="primary", width="stretch")
+
+if mode == "Paper terminal":
+    if terminal.is_file():
+        st.iframe(terminal, alt="AutoTrade Quant paper trading terminal")
+    else:
+        st.info("Build the paper terminal from the project folder, then refresh this page.")
+        st.code("npm --prefix terminal ci\nnpm --prefix terminal run build", language="powershell")
+    st.stop()
+
+if mode == "Market breadth":
+    breadth_section(universe, text, scan)
+    st.stop()
 
 if alerts_mode:
     alerts_section(log_path)

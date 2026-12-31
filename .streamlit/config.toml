@@ -1,17 +1,17 @@
 [theme]
 base = "dark"
-primaryColor = "#2f81f7"
-backgroundColor = "#0e1117"
-secondaryBackgroundColor = "#161b22"
-textColor = "#e6edf3"
-greenColor = "#26a69a"
-redColor = "#ef5350"
-borderColor = "#2a313c"
-baseRadius = "6px"
+primaryColor = "#22d3ee"
+backgroundColor = "#060b14"
+secondaryBackgroundColor = "#101c2d"
+textColor = "#ebf5ff"
+greenColor = "#37e8ac"
+redColor = "#ff698b"
+borderColor = "#233950"
+baseRadius = "7px"
 baseFontSize = 14
 metricValueFontSize = "1.5rem"
-headingFontSizes = ["1.75rem", "1.35rem", "1.1rem"]
+headingFontSizes = ["2rem", "1.4rem", "1.15rem"]
 showWidgetBorder = true
 
 [theme.sidebar]
-backgroundColor = "#11161d"
+backgroundColor = "#09111f"

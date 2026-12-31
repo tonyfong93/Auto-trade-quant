@@ -4,3 +4,5 @@ signals.jsonl
 .env
 .venv/
 backtest-output/
+terminal/node_modules/
+terminal/dist/

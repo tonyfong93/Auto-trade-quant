@@ -85,7 +85,7 @@ Data sources:
 - **Demo (synthetic)**: fake data for trying the dashboard offline.
 
 The **Section** switch at the top of the sidebar chooses between the swing
-screener, the day-trade signals, the backtest and TradingView alerts.
+screener, day-trade signals, market breadth, paper terminal, backtest and TradingView alerts.
 
 The live **Swing trade** and **Day trade** pages auto-fetch fresh data every
 10 seconds by default. The **Auto-fetch every 10 seconds** toggle in the
@@ -108,6 +108,76 @@ dashboard's own chart.
 session's open to its last price, or its close once the market has shut. It is
 filled green for a rise and red for a fall, stronger from 1% and again from 3%.
 It is the stock's move, not the profit of a trade, so a short gains when it is red.
+
+### Paper terminal · React, TypeScript and Tailwind CSS
+
+Use Node.js 22.12+ from the project root. For standalone development:
+
+```sh
+npm --prefix terminal ci
+npm --prefix terminal run dev
+```
+
+Open the Vite URL printed in the console. For a recording or to use the
+**Paper terminal** sidebar section, run `npm --prefix terminal run build`.
+This type-checks the app and creates a single offline `terminal/dist/index.html`.
+Open it directly in Chrome or refresh the Streamlit dashboard. Rebuild after edits.
+
+The simulation starts with 50 NVDA shares at $182.16. Quotes update once per
+second, or ten times per second with the high-frequency switch enabled. Each
+order is for 1–100 shares. After a simulated 320 ms acknowledgement, market orders
+fill at the opposite best quote. Limits rest until marketable and can be cancelled
+under **Portfolio**. Confirmation acknowledges an order; a toast indicates a fill.
+The mock assumes full fills, no queue or fees, and no impact on displayed depth.
+Total P&L includes realized and unrealized changes. Reloading resets the account.
+
+**10-second recording checklist** (use a 60 fps capture):
+
+| Time | Action and visual check |
+| --- | --- |
+| 0–2 s | Enable the 10 ticks/sec switch. Watch the right-anchored bars and fixed number columns. Flashes should clear without stacking. |
+| 2–4 s | Hover and click an ask. Check the price copies immediately. Switch sides, then choose Market. |
+| 4–6 s | Double-click submit. Look for one fill, an immediate lock, spinner, checkmark and reset. Only P&L should count smoothly. |
+| 6–10 s | Submit a second market order. Verify one grouped toast, hover to pause, then release to resume dismissal. |
+
+For a separate accessibility pass, enable reduced motion. Check that controls
+remain keyboard-accessible, side and status labels stay visible and the toast
+still expires. Inspect the browser's Performance timeline for missed frames
+and layout shifts during the recording.
+
+### US market breadth
+
+Choose **Market breadth**, pick a **Stock universe** and click **Calculate breadth**:
+
+- [S&P 500](https://github.com/datasets/s-and-p-500-companies) or
+  [Nasdaq-100](https://github.com/Gary-Strauss/NASDAQ100_Constituents): current index members.
+- **Nasdaq-listed stocks**: equity listings and ADRs selected by security type
+  from the [Nasdaq Trader directory](https://www.nasdaqtrader.com/dynamic/symdir/nasdaqlisted.txt).
+  Excludes ETFs, test issues, preferred shares, warrants, rights and units.
+  This exchange scan is not the official Nasdaq Composite membership list.
+  It can take several minutes to download thousands of price histories.
+- **Custom US stocks**: up to 500 tickers in Yahoo notation, e.g. `BRK-B`.
+
+Each listed share class counts separately. Switch universes to compare their
+last scans in this session. Click **Calculate breadth** again to refresh.
+
+Each stock with adjusted Yahoo Finance prices for both latest sessions counts
+once as advancing, declining or unchanged. The current session may be partial.
+The advance/decline line adds each day's advances minus declines over all
+available sessions using the same current list. Moving average percentages include only
+stocks with a full 20, 50 or 200 sessions of prices for that average.
+
+**Market health (市場健康度)** rates medium-term participation in the selected
+list by the percentage above the 50-day average. The dashboard's scale is very
+weak below 25%, weak from 25%, neutral from 40%, strong from 60%, and very
+strong from 75%. A rating requires 50-session data for at least 80% of the list.
+The **Market health (%)** chart requests Yahoo Finance's maximum daily history.
+**MAX** starts on the first date that meets the coverage threshold. Older values
+use today's stock list, not historical index membership, so newer listings and
+missing data affect the start date. Sessions below 80% coverage appear as gaps.
+The range selector (1M through 20Y, or MAX) zooms both the health
+and advance/decline charts. **Daily counts** includes the percentage and number
+of eligible stocks for each session.
 
 ### Day-trade signals
 

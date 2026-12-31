@@ -1,0 +1,88 @@
+@import 'tailwindcss';
+
+@theme {
+  --color-line: #233950;
+  --color-signal: #52e6ff;
+  --color-buy: #37e8ac;
+  --color-sell: #ff698b;
+  --ease-snap: cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+:root { color-scheme: dark; background:#060b14; color:#ebf5ff; font-size:15px; }
+body { background:radial-gradient(ellipse at 85% 0%,#663ce622,transparent 55%),
+  linear-gradient(#4ad5ff07 1px, transparent 1px) 0 0 / 36px 36px,
+  linear-gradient(90deg,#4ad5ff07 1px,transparent 1px) 0 0 / 36px 36px; }
+body, button, input, .font-mono { font-variant-numeric: tabular-nums; }
+button:not(:disabled) { cursor: pointer; }
+:focus-visible { outline:2px solid var(--color-signal); outline-offset:1px; }
+.muted { color:#a6bdd4; }
+.brand-mark { width:32px; height:30px; background:linear-gradient(145deg,#b3fcff,#21d4fb 50%,#9062ff);
+  clip-path:polygon(0 90%,38% 5%,62% 5%,100% 90%,74% 90%,50% 34%,36% 66%,55% 66%,65% 90%); }
+.panel { border:1px solid var(--color-line); background:#0b1424; border-radius:8px; }
+main section.panel, .ticket { position:relative; animation:panel-in 180ms var(--ease-snap); }
+main section.panel::before, .ticket::before { content:''; pointer-events:none; position:absolute; top:0; right:0;
+  width:20px; height:12px; border-top:2px solid var(--color-signal); border-right:2px solid var(--color-signal); border-radius:0 7px 0 0; }
+.ticket::before { border-color:#ae97ff; }
+main > section.panel { overflow:hidden; background:linear-gradient(110deg,#0b2538,#111b34 58%,#211b44); }
+main > section.panel::after { content:''; position:absolute; bottom:0; left:0; width:30%; height:2px; pointer-events:none;
+  background:linear-gradient(90deg,transparent,var(--color-signal),transparent); animation:scan 5s linear infinite; }
+@keyframes scan { from { transform:translateX(-100%); } to { transform:translateX(340%); } }
+@keyframes panel-in { from { opacity:0; transform:translateY(5px); } }
+.panel-head { @apply flex items-center justify-between border-b border-line px-5 py-3; background:linear-gradient(100deg,#12324d88,transparent); }
+h2 { @apply flex items-center gap-2 font-semibold tracking-tight; }
+h2 svg { @apply size-4 text-signal; }
+.ticket h2 svg { color:#ae97ff; }
+
+.feed-switch { @apply flex items-center gap-2 rounded-lg border border-line bg-white/3 px-3 py-2 text-xs text-slate-300; }
+.feed-switch[aria-checked=true] { @apply border-signal/50 bg-signal/5 text-signal; }
+.feed-switch[aria-checked=true] svg { animation:feed-pulse 1.6s ease-in-out infinite alternate; }
+@keyframes feed-pulse { to { opacity:.5; } }
+.toggle { @apply relative h-4 w-7 shrink-0 rounded-full bg-slate-600; }
+.toggle::after { content: ''; position:absolute; inset: 2px auto 2px 2px; aspect-ratio: 1; border-radius:50%; background:white; transition:transform 150ms var(--ease-snap); }
+[aria-checked=true] .toggle { background:var(--color-signal); box-shadow:0 0 12px #52e6ff44; }
+[aria-checked=true] .toggle::after { transform: translateX(.75rem); background:#062336; }
+
+.book-grid { @apply grid w-full grid-cols-3 items-center px-5 text-right; }
+.book-grid > span:first-of-type:not(.depth), .book-row > span:nth-child(3) { text-align:left; }
+.book-row { @apply relative isolate h-7 font-mono text-sm; }
+.book-row:focus-visible { outline-offset:-2px; }
+.book-row::before { content:''; position:absolute; inset:0; background:#ffffff0e; opacity:0; transition:opacity 80ms var(--ease-snap); }
+.book-row:hover::before { opacity:1; }
+.depth { @apply absolute inset-0 -z-10 origin-right; transition:transform 120ms var(--ease-snap); }
+.depth.bg-rose-500\/12 { border-left:2px solid #ff698b88; }
+.depth.bg-emerald-500\/12 { border-left:2px solid #37e8ac88; }
+.flash { @apply pointer-events-none absolute inset-0 rounded px-1 opacity-0; }
+.flash[data-direction=up] { @apply bg-emerald-500/15 text-emerald-200; }
+.flash[data-direction=down] { @apply bg-rose-500/15 text-rose-200; }
+
+.ticket { --side:var(--color-buy); }
+.ticket[data-side=Sell] { --side:var(--color-sell); }
+.switch { @apply relative isolate grid grid-cols-2 rounded-lg border border-line bg-black/25 p-1 text-sm; }
+.switch button { @apply h-8 font-medium text-slate-400; }
+.switch button[aria-pressed=true] { color:white; }
+.pill { position:absolute; z-index:-1; inset:.25rem auto .25rem .25rem; width:calc(50% - .25rem); border-radius:5px; background:linear-gradient(100deg,#153b55,#293462); transition:transform 150ms var(--ease-snap); }
+.switch[aria-label=Side] .pill { background:color-mix(in srgb, var(--side) 15%, transparent); }
+.switch[aria-label=Side] button[aria-pressed=true] { color:var(--side); }
+.ticket label { @apply min-w-0 text-xs text-slate-300; }
+.ticket input { @apply mt-1 block h-11 w-full rounded-lg border border-line bg-black/25 px-3 font-mono text-base text-slate-50; }
+.ticket input:read-only { color:#a2afc3; }
+.submit { @apply relative flex h-11 items-center justify-center gap-2 rounded-lg font-bold text-slate-950; background:var(--side); transition:opacity 120ms var(--ease-snap), transform 120ms var(--ease-snap); }
+.submit:disabled[data-status=idle] { opacity:.45; }
+.submit:active:not(:disabled) { transform:scale(.99); }
+.submit svg { width:19px; }
+.spinner { animation:spin-ticket 600ms linear infinite; }
+.check { animation:check-in 200ms var(--ease-snap); }
+.submit[data-status=confirmed]::after { content:''; position:absolute; inset:0; border-radius:inherit; box-shadow:0 0 0 2px var(--side),0 0 20px var(--side); opacity:.18; animation:glow 200ms var(--ease-snap); }
+@keyframes spin-ticket { to { transform:rotate(1turn); } }
+@keyframes check-in { from { opacity:0; transform:scale(.45) rotate(-30deg); } }
+@keyframes glow { from { opacity:.6; } }
+
+.toast { @apply fixed right-4 bottom-4 z-10 flex items-center gap-3 overflow-hidden p-4 text-sm shadow-2xl; width:min(330px,calc(100% - 2rem)); background:#1c2532; animation:enter 200ms var(--ease-snap); }
+.countdown { @apply absolute inset-x-0 bottom-0 h-0.5 origin-left bg-signal; }
+@keyframes enter { from { opacity:0; transform:translateY(16px); } }
+@media (prefers-reduced-motion:reduce) {
+  *, *::before, *::after { animation:none !important; transition:none !important; }
+  .countdown { visibility:hidden; }
+  .flash[data-direction] { opacity:1; background:transparent; }
+  .submit:active:not(:disabled) { transform:none; }
+}
