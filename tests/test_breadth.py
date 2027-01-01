@@ -3,10 +3,85 @@ from unittest.mock import patch
 
 import pandas as pd
 
-from screener.breadth import market_breadth, market_health, nasdaq_equities, scan_breadth
+from screener.breadth import _session_price, market_breadth, market_health, nasdaq_equities, scan_breadth
 
 
 class BreadthTests(unittest.TestCase):
+    @patch("yfinance.Ticker")
+    @patch("yfinance.download")
+    def test_recovery_keeps_daily_close_and_rejects_incompatible_prices(self, download, ticker):
+        dates = pd.bdate_range(end="2026-12-31", periods=50)
+        raw = pd.DataFrame(10.0, index=dates, columns=["DAILY", "QUOTE", "DIV", "BASIS"])
+        raw.iloc[-1, 1:] = None
+        adjusted = raw.copy()
+        adjusted.loc[dates[-2], "BASIS"] = 9.5
+        actions = pd.DataFrame(0.0, index=dates, columns=raw.columns)
+        actions.loc[dates[-1], "DIV"] = 0.5
+        download.return_value = pd.concat({"Close": raw, "Adj Close": adjusted, "Dividends": actions}, axis=1)
+        ticker.return_value.history_metadata = {
+            "regularMarketTime": int(pd.Timestamp("2026-12-31T21:00:01Z").timestamp()),
+            "regularMarketPrice": 11,
+        }
+        ticker.return_value.history.return_value = pd.DataFrame()
+        history, detail = scan_breadth(list(raw), lambda *_: None)
+        ticker.assert_called_once_with("QUOTE")
+        self.assertEqual(detail["Price source"].to_dict(), {"QUOTE": "Regular quote", "DAILY": "Daily close"})
+        self.assertAlmostEqual(detail.at["QUOTE", "SMA 50"], 10.02)
+        self.assertEqual(history.iloc[-1]["Advancing"], 1)
+        self.assertEqual(history.iloc[-1]["Unchanged"], 1)
+
+    def test_regular_quote_priority_and_intraday_session_boundaries(self):
+        day = pd.Timestamp("2026-07-06")
+        bars = pd.DataFrame({"Close": [20, 21, 22, 23, 24]}, index=pd.to_datetime([
+            "2026-07-02 19:55", "2026-07-06 13:25", "2026-07-06 16:55",
+            "2026-07-06 19:55", "2026-07-06 20:05",
+        ], utc=True))
+        meta = {"regularMarketTime": pd.Timestamp("2026-07-06T20:00:01Z"), "regularMarketPrice": 25}
+        self.assertEqual(_session_price(day, meta, bars), (25, "Regular quote"))
+        meta["regularMarketTime"] = pd.Timestamp("2026-07-02T20:00:00Z")
+        self.assertEqual(_session_price(day, meta, bars), (23, "5-minute bar"))
+        self.assertIsNone(_session_price(day, meta, bars.iloc[[0, 1, 4]]))
+        meta["currentTradingPeriod"] = {"regular": {"end": pd.Timestamp("2026-07-06T17:00:00Z")}}
+        self.assertEqual(_session_price(day, meta, bars), (22, "5-minute bar"))
+
+    @patch("yfinance.Ticker")
+    @patch("yfinance.download")
+    def test_failed_quote_and_intraday_use_prior_session(self, download, ticker):
+        dates = pd.date_range("2026-12-29", periods=3)
+        raw = pd.DataFrame({"A": [9, 10, None]}, index=dates)
+        download.return_value = pd.concat({"Close": raw, "Adj Close": raw}, axis=1)
+        ticker.return_value.history.side_effect = TimeoutError()
+        ticker.return_value.history_metadata = {}
+        history, detail = scan_breadth(["A"], lambda *_: None)
+        self.assertEqual(history.index[-1], dates[-2])
+        self.assertEqual(detail.at["A", "Latest"], 10)
+        self.assertNotIn("Price source", detail)
+
+    @patch("screener.breadth.BATCH_SIZE", 1)
+    @patch("yfinance.download")
+    def test_empty_trailing_sessions_use_latest_prices_across_all_batches(self, download):
+        dates = pd.bdate_range("2026-12-28", periods=5, name="Date")
+        closes = pd.DataFrame({
+            "A": [8, 9, None, None, None], "B": [12, 11, 10, None, None],
+        }, index=dates)
+        download.side_effect = [pd.concat({"Close": closes[[s]]}, axis=1) for s in closes]
+        history, detail = scan_breadth(list(closes), lambda *_: None)
+        self.assertEqual(history.index[-1], dates[2])
+        self.assertEqual(pd.Timestamp(history.attrs["previous_session"]), dates[1])
+        self.assertEqual(pd.Timestamp(history.attrs["last_returned"]), dates[4])
+        self.assertEqual(history.iloc[-1]["Declining"], 1)
+        self.assertEqual(detail.index.tolist(), ["B"])
+
+    def test_empty_internal_session_is_not_skipped(self):
+        with self.assertRaisesRegex(ValueError, "on both"):
+            market_breadth(pd.DataFrame({"A": [10, None, 11]}))
+
+    def test_no_usable_history_reports_why(self):
+        with self.assertRaisesRegex(ValueError, "no closing prices"):
+            market_breadth(pd.DataFrame({"A": [None, None]}))
+        with self.assertRaisesRegex(ValueError, "only one session"):
+            market_breadth(pd.DataFrame({"A": [10, None]}))
+
     def test_nasdaq_directory_filters_instruments_not_company_names(self):
         directory = pd.DataFrame({
             "Symbol": ["W", "GOOG", "ADR", "ABCW", "ETF", "TEST", "PREF", "U", "R"],

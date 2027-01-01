@@ -25,6 +25,7 @@ from screener.backtest import (
 )
 from screener.data import HK_TZ, MARKET_TZ, PROVIDERS, market_timezone
 from screener.daytrade import DaySettings, evaluate_day, since_open_pct, split_sessions
+from screener.health_fib import draw_health_chart
 from screener.rangetrade import (
     MIN_TARGET_PROFIT_PCT,
     entry_price,
@@ -43,6 +44,7 @@ DEFAULT_HK_TICKERS = "100, 700, 9988, 3690, 1211, 1299, 5, 1810"
 TICKER_PATTERN = re.compile(r"^[A-Z0-9.:\-]{1,10}$")
 MAX_TICKERS = 50
 AUTO_REFRESH_SECONDS = 10
+BREADTH_TTL = 60 * 60
 
 UP, DOWN, ACCENT, MUTED = "#37e8ac", "#ff698b", "#42e2ff", "#98aec5"
 UP_FILLS = ("#12403b", "#0f5f57", "#0b7d70")
@@ -240,9 +242,25 @@ def alerts_section(log_path):
     tradingview_chart(selected, "D")
 
 
-@st.cache_data(ttl=86400, show_spinner=False)
-def breadth_members(universe):
-    return breadth.universe_symbols(universe)
+def load_breadth(universe, custom_symbols):
+    bar = st.progress(0, text="Loading US symbols…")
+
+    def progress(done, total):
+        bar.progress(done / total, text=f"Requested daily prices for {done} of {total} stocks")
+
+    def fallback_progress(done, total):
+        bar.progress(done / total, text=f"Checking missing closes against regular-session quotes: {done} of {total}")
+
+    try:
+        symbols = list(custom_symbols) if custom_symbols else breadth.universe_symbols(universe)
+        history, detail = breadth.scan_breadth(symbols, progress, fallback_progress)
+        return symbols, history, detail, time.time()
+    finally:
+        bar.empty()
+
+
+# Cache completed results, including membership, rather than the large raw price matrices.
+cached_breadth = st.cache_data(ttl=BREADTH_TTL, max_entries=16, show_spinner=False)(load_breadth)
 
 
 def health_chart(history):
@@ -268,43 +286,68 @@ def health_chart(history):
     return (zones + series.mark_line(color=ACCENT, strokeWidth=2) + points).properties(height=280)
 
 
-def breadth_section(universe, text, scan):
+def breadth_section(universe, text, scan, use_cache):
     page_heading("Market overview", "US market breadth", "Yahoo Finance · Delayed daily prices · Current session may be incomplete")
-    results = st.session_state.setdefault("breadth_results", {})
-    if scan:
-        bar = st.progress(0, text="Loading US symbols…")
+    custom = ()
+    if universe == "Custom US stocks":
+        custom = tuple(sorted(set(re.split(r"[,\s]+", text.strip(" ,\t\n").upper()))))
+        if not all(re.fullmatch(r"[A-Z]{1,6}(-[A-Z])?", s) for s in custom):
+            st.warning("Enter US symbols like AAPL, MSFT or BRK-B, separated by commas or spaces.")
+            return
+        if len(custom) > 500:
+            st.warning("Enter up to 500 distinct symbols.")
+            return
 
-        def progress(done, total):
-            bar.progress(done / total, text=f"Requested daily prices for {done} of {total} stocks")
-
+    # Keep the current view during filter and chart interactions, even in uncached mode.
+    request = (universe, custom)
+    active, snapshot = st.session_state.get("breadth_view", (None, None))
+    visited = st.session_state.setdefault("breadth_visited", set())
+    if active == request and (not scan or use_cache) and time.time() - snapshot[-1] < BREADTH_TTL:
+        result = snapshot
+    elif scan or universe == "S&P 500" or (use_cache and request in visited):
         try:
-            if universe != "Custom US stocks":
-                symbols = breadth_members(universe)
-            else:
-                symbols = list(dict.fromkeys(re.split(r"[,\s]+", text.strip(" ,\t\n").upper())))
-                if not all(re.fullmatch(r"[A-Z]{1,6}(-[A-Z])?", s) for s in symbols):
-                    st.warning("Enter US symbols like AAPL, MSFT or BRK-B, separated by commas or spaces.")
-                    return
-                if len(symbols) > 500:
-                    st.warning("Enter up to 500 distinct symbols.")
-                    return
-            history, detail = breadth.scan_breadth(symbols, progress)
-            results[universe] = (symbols, history, detail)
+            loader = cached_breadth if use_cache else load_breadth
+            result = loader(*request)
+            st.session_state.breadth_view = (request, result)
+            visited.add(request)
         except Exception as exc:
             st.error(f"Could not calculate breadth: {exc}")
             return
-        finally:
-            bar.empty()
-
-    if universe not in results:
+    else:
+        st.session_state.pop("breadth_view", None)
         with st.container(border=True):
             st.subheader(f"{universe} overview")
             st.write("Compare advancing and declining stocks and explore the full available history of market health.")
             st.caption("Select **Calculate breadth** in the sidebar to load the latest prices.")
         return
-    symbols, history, detail = results[universe]
+    symbols, history, detail, loaded_at = result
+    stamp = pd.Timestamp(loaded_at, unit="s", tz=MARKET_TZ)
+    st.sidebar.caption(f"Last scan: {stamp:%b %d, %H:%M:%S} ET")
+    if use_cache:
+        expires = stamp + pd.Timedelta(seconds=BREADTH_TTL)
+        st.sidebar.caption(f"Cached until {expires:%H:%M:%S} ET")
+    else:
+        st.sidebar.caption("Cache off · Calculate breadth fetches fresh data.")
     latest = history.iloc[-1]
-    st.markdown(f"**{universe}**　 ·　 {history.index[-1]:%b %d, %Y}　 ·　 {len(detail)}/{len(symbols)} stocks　 ·　 {latest['Advancing'] / len(detail):.1%} advancing")
+    session = history.index[-1]
+    previous = history.attrs.get("previous_session")
+    last_returned = pd.Timestamp(history.attrs.get("last_returned", session))
+    dates = f"{session:%b %d, %Y}"
+    if previous is not None:
+        dates += f" vs {pd.Timestamp(previous):%b %d, %Y}"
+    st.markdown(f"**{universe}** · {dates} · {len(detail)}/{len(symbols)} stocks · {latest['Advancing'] / len(detail):.1%} advancing")
+    if last_returned > session:
+        st.info(
+            f"No usable daily or regular-session prices for {last_returned:%b %d, %Y}. "
+            f"Showing the latest available session: {session:%b %d, %Y}."
+        )
+    elif "Price source" in detail:
+        counts = detail["Price source"].value_counts()
+        st.info(
+            f"Provisional prices for {session:%b %d, %Y}: {counts.get('Regular quote', 0)} regular-market quotes "
+            f"and {counts.get('5-minute bar', 0)} last 5-minute bars used in place of missing daily closes. "
+            "See Price source in Stock breakdown."
+        )
     missing = sorted(set(symbols) - set(detail.index))
     if missing:
         st.warning(f"Partial coverage: {len(missing)} stocks missing one or both session prices.")
@@ -336,7 +379,10 @@ def breadth_section(universe, text, scan):
         visible = history.loc[start:]
         st.caption(f"{visible.index[0]:%b %d, %Y} – {visible.index[-1]:%b %d, %Y} · {len(visible):,} sessions")
         if visible["Market health (%)"].notna().any():
-            st.altair_chart(health_chart(visible), width="stretch")
+            if st.toggle("Draw Fib retracement", key="health_fib_mode"):
+                draw_health_chart(visible, universe, symbols)
+            else:
+                st.altair_chart(health_chart(visible), width="stretch")
             st.caption("Share above the 50-day average · MAX starts at 80% coverage of today's list. Gaps indicate lower coverage.")
         else:
             st.info("No sessions in this range have 50 days of prices for at least 80% of stocks.")
@@ -370,7 +416,7 @@ def breadth_table(detail):
         hide_index=True, width="stretch",
         column_config={
             col: st.column_config.NumberColumn(format="%+.2f%%" if col == "Change (%)" else "%.2f")
-            for col in detail
+            for col in detail.select_dtypes(include="number")
         },
     )
 
@@ -1099,10 +1145,12 @@ with st.sidebar:
     st.html(BRAND)
     st.html('<div class="eyebrow">Workspace</div>')
     mode = st.radio(
-        "Section", ["Swing trade", "Day trade", "Market breadth", "Paper terminal", "Backtest", "TradingView alerts"],
+        "Section", ["Market breadth", "Swing trade", "Day trade", "Paper terminal", "Backtest", "TradingView alerts"],
         key="section", label_visibility="collapsed",
     )
     st.divider()
+    if mode != "Market breadth":
+        st.session_state.pop("breadth_view", None)
     if mode == "Paper terminal":
         st.caption("Simulated NVDA quotes and orders. The paper account resets when you leave this section.")
     else:
@@ -1113,6 +1161,12 @@ with st.sidebar:
         terminal = Path(__file__).parent / "terminal" / "dist" / "index.html"
     elif mode == "Market breadth":
         universe = st.selectbox("Stock universe", breadth.UNIVERSES)
+        use_cache = st.toggle(
+            "Use 1-hour cache", value=st.session_state.get("breadth_cache_enabled", True),
+            key="breadth_cache_toggle",
+            help="Reuse scans for up to one hour. Turn off and click Calculate breadth to fetch fresh prices and membership.",
+        )
+        st.session_state.breadth_cache_enabled = use_cache
         if universe == breadth.NASDAQ_LISTED:
             st.caption("Nasdaq-listed equities and ADRs, excluding ETFs, warrants and units. Thousands of symbols can take several minutes to scan.")
         elif universe in breadth.INDEX_SOURCES:
@@ -1224,7 +1278,7 @@ if mode == "Paper terminal":
     st.stop()
 
 if mode == "Market breadth":
-    breadth_section(universe, text, scan)
+    breadth_section(universe, text, scan, use_cache)
     st.stop()
 
 if alerts_mode:

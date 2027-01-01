@@ -20,7 +20,9 @@ python3 -m venv .venv
 .venv/bin/streamlit run dashboard.py
 ```
 
-Open http://localhost:8501. Enter tickers in the sidebar and press **Scan**.
+Open http://localhost:8501. The **Market breadth** homepage loads the S&P 500
+automatically. For swing or day-trade signals, choose the section, enter tickers
+in the sidebar and press **Scan**.
 Data sources:
 
 - **Yahoo Finance**: delayed, unofficial data fetched with `yfinance`.
@@ -158,11 +160,20 @@ Choose **Market breadth**, pick a **Stock universe** and click **Calculate bread
   It can take several minutes to download thousands of price histories.
 - **Custom US stocks**: up to 500 tickers in Yahoo notation, e.g. `BRK-B`.
 
-Each listed share class counts separately. Switch universes to compare their
-last scans in this session. Click **Calculate breadth** again to refresh.
+Each listed share class counts separately. **Use 1-hour cache** is on by
+default. The dashboard reuses successful scans for up to one hour per universe
+or distinct custom ticker list. The sidebar shows the scan and expiry times in
+New York time. For fresh membership and prices, turn the toggle off and click
+**Calculate breadth**. Chart controls and filters use the displayed snapshot.
 
 Each stock with adjusted Yahoo Finance prices for both latest sessions counts
 once as advancing, declining or unchanged. The current session may be partial.
+If the latest daily close is missing, the scanner checks the regular-market
+quote and then the last available 5-minute regular-session bar for that New York
+date. These provisional prices are labeled in **Stock breakdown**. They require
+a matching previous raw and adjusted close and no intervening reported dividend
+or split. If the entire latest row is still empty, the dashboard identifies the
+previous session used. Gaps inside historical data are never filled.
 The advance/decline line adds each day's advances minus declines over all
 available sessions using the same current list. Moving average percentages include only
 stocks with a full 20, 50 or 200 sessions of prices for that average.
@@ -178,6 +189,22 @@ missing data affect the start date. Sessions below 80% coverage appear as gaps.
 The range selector (1M through 20Y, or MAX) zooms both the health
 and advance/decline charts. **Daily counts** includes the percentage and number
 of eligible stocks for each session.
+
+#### Draw a Fibonacci retracement
+
+Enable **Draw Fib retracement** above the market health chart. Click or tap
+twice to place the anchors, or drag from start to end. Placement is free by
+default. **Snap to health line** locks each anchor to a measured session value.
+Drag either endpoint to edit, use **Reverse** to swap the anchors, or select
+**Clear drawing** to start over. With the chart focused, arrow keys move the
+cursor, Enter places an anchor, Esc cancels and Delete clears.
+
+The labels show the Fib ratio and corresponding health percentage. Level 0
+is the second anchor and level 1 is the first. Dashed lines mark extensions
+at **1.618**, **2.618** and **3.618** beyond the first anchor. Projections
+outside 0–100% are listed below the chart. One drawing per stock universe
+is kept in the current browser tab. If a shorter range hides an anchor, zoom
+out to see the drawing again.
 
 ### Day-trade signals
 
